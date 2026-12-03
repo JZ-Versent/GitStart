@@ -1,4 +1,5 @@
 import pygame
+import math
 
 from .constants import *
 from .camera import Camera
@@ -313,13 +314,9 @@ def render(screen, state, camera, assets):
     )
 
     render_starfield(
-
         screen,
-
         camera,
-
         assets["starfield"]
-
     )
 
     #
@@ -332,51 +329,34 @@ def render(screen, state, camera, assets):
         sy = planet.y - camera.y
 
         pygame.draw.circle(
-
             screen,
-
             PLANET_COLOUR,
-
             (
                 int(sx),
                 int(sy)
             ),
-
             planet.radius
-
         )
 
         if state["show_debug"]:
-
             draw_info_panel(
-
                 screen,
-
                 int(sx),
-
                 int(
                     sy
                     - planet.radius
                     - 80
                 ),
-
                 [
-
                     planet.name,
-
                     f"Food: {int(planet.inventory['food'])}",
-
                     (
                         f"Minerals: "
                         f"{int(planet.inventory['minerals'])}"
                     ),
-
                     f"Fuel: {int(planet.inventory['fuel'])}"
-
                 ],
-
                 PLANET_LABEL_COLOUR
-
             )
 
     #
@@ -384,57 +364,36 @@ def render(screen, state, camera, assets):
     #
 
     for station in state["stations"]:
-
         sx = station.x - camera.x
         sy = station.y - camera.y
-
         pygame.draw.rect(
-
             screen,
-
             STATION_COLOUR,
-
             pygame.Rect(
-
                 sx - 20,
                 sy - 20,
-
                 40,
                 40
-
             )
-
         )
 
         if state["show_debug"]:
-
             draw_info_panel(
-
                 screen,
-
                 int(sx),
-
                 int(
                     sy - 90
                 ),
-
                 [
-
                     station.name,
-
                     f"Food: {int(station.inventory['food'])}",
-
                     (
                         f"Minerals: "
                         f"{int(station.inventory['minerals'])}"
                     ),
-
                     f"Fuel: {int(station.inventory['fuel'])}"
-
                 ],
-
                 STATION_LABEL_COLOUR
-
             )
 
     #
@@ -442,72 +401,75 @@ def render(screen, state, camera, assets):
     #
 
     for ship in state["ships"]:
-
         sx = ship.x - camera.x
         sy = ship.y - camera.y
-
+        speed = math.hypot(
+            ship.velocity_x,
+            ship.velocity_y
+        )
+        if speed > 0:
+            angle = math.atan2(
+                ship.velocity_y,
+                ship.velocity_x
+            )
+        else:
+            angle = 0
+        nose = (
+            sx + math.cos(angle) * 12,
+            sy + math.sin(angle) * 12
+        )
+        left = (
+            sx + math.cos(angle + 2.4) * 8,
+            sy + math.sin(angle + 2.4) * 8
+        )
+        right = (
+            sx + math.cos(angle - 2.4) * 8,
+            sy + math.sin(angle - 2.4) * 8
+        )
         pygame.draw.polygon(
-
             screen,
-
             SHIP_COLOUR,
-
             [
-
-                (sx + 10, sy),
-
-                (sx - 8, sy - 6),
-
-                (sx - 8, sy + 6)
-
+                nose,
+                left,
+                right
             ]
-
         )
 
         if state["show_debug"]:
-
             cargo_total = sum(
                 ship.inventory.values()
             )
-
             target_name = "-"
-
             if ship.target:
-
                 target_name = (
                     ship.target.name
                 )
-
+            current_speed = math.hypot(
+                ship.velocity_x,
+                ship.velocity_y
+            )
             draw_info_panel(
-
                 screen,
-
                 int(sx),
-
                 int(
-                    sy - 90
+                    sy - 150
                 ),
-
                 [
-
                     ship.name,
-
                     f"${int(ship.credits)}",
-
                     (
                         f"Cargo: "
                         f"{cargo_total}/"
                         f"{ship.cargo_capacity}"
                     ),
-
+                    f"Fuel: {ship.fuel:.0f}",
+                    f"Mass: {ship.mass:.0f}",
+                    f"Speed: {current_speed:.1f}/{ship.max_speed:.1f}",
                     f"State: {ship.state}",
-
                     f"Target: {target_name}"
-
                 ],
-
                 SHIP_LABEL_COLOUR
-
             )
 
     #

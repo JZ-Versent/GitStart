@@ -1,7 +1,33 @@
 SCREEN_WIDTH = 1280
 SCREEN_HEIGHT = 720
+
 WORLD_WIDTH = 3180
 WORLD_HEIGHT = 1080
+
 FPS = 60
+
 BACKGROUND_COLOR = (0, 0, 0)
+
 SECONDS_PER_GAME_DAY = 300
+
+
+ENGINE_THRUST = {
+
+    1: 100,
+    2: 150,
+    3: 225,
+    4: 340,
+    5: 500
+
+}
+
+
+ENGINE_FUEL_RATE = {
+
+    1: 1.0,
+    2: 1.5,
+    3: 2.0,
+    4: 3.0,
+    5: 5.0
+
+}
