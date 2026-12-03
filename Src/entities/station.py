@@ -30,11 +30,27 @@ class Station:
             "cargo_upgrade": 0,
             "weapon_upgrade": 0,
             "engine_upgrade": 0
+
         }
+
+        self.manufacturing_timer = 0.0
+
+        self.manufacturing_interval = 10.0
 
     def update(self, dt):
 
-        self.manufacture()
+        self.manufacturing_timer += dt
+
+        if (
+
+            self.manufacturing_timer >=
+            self.manufacturing_interval
+
+        ):
+
+            self.manufacturing_timer = 0
+
+            self.manufacture()
 
     def manufacture(self):
 
@@ -42,11 +58,19 @@ class Station:
 
             self.inventory["minerals"] -= 15
 
-            self.inventory["weapon_upgrade"] += 1
+            self.inventory[
+                "weapon_upgrade"
+            ] += 1
 
-    def get_price(self, commodity):
+    def get_price(
+        self,
+        commodity
+    ):
 
         return get_price(
+
             commodity,
+
             self.inventory[commodity]
+
         )
