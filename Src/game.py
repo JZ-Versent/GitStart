@@ -7,6 +7,42 @@ from .world.world_generator import generate_world
 from .ai.trader_ai import TraderAI
 
 
+#
+# Shared Font Cache
+#
+
+FONT_SMALL = None
+FONT_MEDIUM = None
+
+
+#
+# Debug Panel Cache
+#
+# Key:
+# tuple(lines)
+#
+PANEL_CACHE = {}
+
+
+#
+# Entity Colours
+#
+
+PLANET_COLOUR = (0, 180, 0)
+
+STATION_COLOUR = (220, 140, 0)
+
+SHIP_COLOUR = (255, 255, 0)
+
+PLAYER_COLOUR = (0, 200, 255)
+
+PLANET_LABEL_COLOUR = (100, 255, 100)
+
+STATION_LABEL_COLOUR = (255, 200, 100)
+
+SHIP_LABEL_COLOUR = (255, 255, 150)
+
+
 def process_command_line_args(args):
     return {}
 
@@ -16,6 +52,8 @@ def initialize_game():
     state = {
 
         "running": True,
+
+        "show_debug": True,
 
         "economy_timer": 0.0,
 
@@ -57,11 +95,19 @@ def handle_events(state):
 
             state["running"] = False
 
+        elif event.type == pygame.KEYDOWN:
+
+            if event.key == pygame.K_F1:
+
+                state["show_debug"] = (
+                    not state["show_debug"]
+                )
+
 
 def update(state, dt):
 
     #
-    # Player
+    # Player Movement
     #
 
     p = state["player"]
@@ -82,12 +128,18 @@ def update(state, dt):
 
     p["x"] = max(
         0,
-        min(p["x"], WORLD_WIDTH)
+        min(
+            p["x"],
+            WORLD_WIDTH
+        )
     )
 
     p["y"] = max(
         0,
-        min(p["y"], WORLD_HEIGHT)
+        min(
+            p["y"],
+            WORLD_HEIGHT
+        )
     )
 
     #
@@ -120,7 +172,7 @@ def update(state, dt):
             )
 
     #
-    # AI Traders
+    # Trader AI
     #
 
     for ship in state["ships"]:
@@ -132,20 +184,142 @@ def update(state, dt):
         )
 
 
+def get_cached_panel(
+    lines,
+    border_colour
+):
+
+    key = (
+        tuple(lines),
+        border_colour
+    )
+
+    if key in PANEL_CACHE:
+
+        return PANEL_CACHE[key]
+
+    padding = 4
+
+    line_height = 16
+
+    max_width = 0
+
+    for line in lines:
+
+        width = FONT_SMALL.size(line)[0]
+
+        max_width = max(
+            max_width,
+            width
+        )
+
+    panel_width = (
+        max_width +
+        padding * 2
+    )
+
+    panel_height = (
+
+        len(lines) *
+        line_height
+
+        +
+
+        padding * 2
+
+    )
+
+    surface = pygame.Surface(
+        (
+            panel_width,
+            panel_height
+        )
+    )
+
+    surface.fill(
+        (0, 0, 0)
+    )
+
+    pygame.draw.rect(
+
+        surface,
+
+        border_colour,
+
+        surface.get_rect(),
+
+        1
+
+    )
+
+    y = padding
+
+    for line in lines:
+
+        text = FONT_SMALL.render(
+
+            line,
+
+            True,
+
+            border_colour
+
+        )
+
+        surface.blit(
+            text,
+            (
+                padding,
+                y
+            )
+        )
+
+        y += line_height
+
+    PANEL_CACHE[key] = surface
+
+    return surface
+
+
+def draw_info_panel(
+    screen,
+    center_x,
+    top_y,
+    lines,
+    colour
+):
+
+    panel = get_cached_panel(
+        lines,
+        colour
+    )
+
+    rect = panel.get_rect()
+
+    rect.centerx = center_x
+
+    rect.y = top_y
+
+    screen.blit(
+        panel,
+        rect
+    )
+
+
 def render(screen, state, camera, assets):
 
     screen.fill(
         BACKGROUND_COLOR
     )
 
-    #
-    # Starfield
-    #
-
     render_starfield(
+
         screen,
+
         camera,
+
         assets["starfield"]
+
     )
 
     #
@@ -158,11 +332,52 @@ def render(screen, state, camera, assets):
         sy = planet.y - camera.y
 
         pygame.draw.circle(
+
             screen,
-            (0, 180, 0),
-            (int(sx), int(sy)),
+
+            PLANET_COLOUR,
+
+            (
+                int(sx),
+                int(sy)
+            ),
+
             planet.radius
+
         )
+
+        if state["show_debug"]:
+
+            draw_info_panel(
+
+                screen,
+
+                int(sx),
+
+                int(
+                    sy
+                    - planet.radius
+                    - 80
+                ),
+
+                [
+
+                    planet.name,
+
+                    f"Food: {int(planet.inventory['food'])}",
+
+                    (
+                        f"Minerals: "
+                        f"{int(planet.inventory['minerals'])}"
+                    ),
+
+                    f"Fuel: {int(planet.inventory['fuel'])}"
+
+                ],
+
+                PLANET_LABEL_COLOUR
+
+            )
 
     #
     # Stations
@@ -174,24 +389,57 @@ def render(screen, state, camera, assets):
         sy = station.y - camera.y
 
         pygame.draw.rect(
+
             screen,
-            (220, 140, 0),
+
+            STATION_COLOUR,
+
             pygame.Rect(
+
                 sx - 20,
                 sy - 20,
+
                 40,
                 40
+
             )
+
         )
+
+        if state["show_debug"]:
+
+            draw_info_panel(
+
+                screen,
+
+                int(sx),
+
+                int(
+                    sy - 90
+                ),
+
+                [
+
+                    station.name,
+
+                    f"Food: {int(station.inventory['food'])}",
+
+                    (
+                        f"Minerals: "
+                        f"{int(station.inventory['minerals'])}"
+                    ),
+
+                    f"Fuel: {int(station.inventory['fuel'])}"
+
+                ],
+
+                STATION_LABEL_COLOUR
+
+            )
 
     #
     # AI Ships
     #
-
-    font = pygame.font.SysFont(
-        None,
-        18
-    )
 
     for ship in state["ships"]:
 
@@ -202,35 +450,68 @@ def render(screen, state, camera, assets):
 
             screen,
 
-            (255, 255, 0),
+            SHIP_COLOUR,
 
             [
 
                 (sx + 10, sy),
+
                 (sx - 8, sy - 6),
+
                 (sx - 8, sy + 6)
 
             ]
 
         )
 
-        screen.blit(
+        if state["show_debug"]:
 
-            font.render(
-                ship.name,
-                True,
-                (255, 255, 255)
-            ),
-
-            (
-                sx + 12,
-                sy - 8
+            cargo_total = sum(
+                ship.inventory.values()
             )
 
-        )
+            target_name = "-"
+
+            if ship.target:
+
+                target_name = (
+                    ship.target.name
+                )
+
+            draw_info_panel(
+
+                screen,
+
+                int(sx),
+
+                int(
+                    sy - 90
+                ),
+
+                [
+
+                    ship.name,
+
+                    f"${int(ship.credits)}",
+
+                    (
+                        f"Cargo: "
+                        f"{cargo_total}/"
+                        f"{ship.cargo_capacity}"
+                    ),
+
+                    f"State: {ship.state}",
+
+                    f"Target: {target_name}"
+
+                ],
+
+                SHIP_LABEL_COLOUR
+
+            )
 
     #
-    # Player Ship
+    # Player
     #
 
     player = state["player"]
@@ -242,7 +523,7 @@ def render(screen, state, camera, assets):
 
         screen,
 
-        (0, 200, 255),
+        PLAYER_COLOUR,
 
         (
             int(sx),
@@ -254,15 +535,12 @@ def render(screen, state, camera, assets):
     )
 
     #
-    # Debug Overlay
+    # Status
     #
 
-    debug_font = pygame.font.SysFont(
-        None,
-        24
-    )
+    y = 10
 
-    lines = [
+    status_lines = [
 
         f"Planets: {len(state['planets'])}",
 
@@ -270,26 +548,34 @@ def render(screen, state, camera, assets):
 
         f"Ships: {len(state['ships'])}",
 
-        f"Economic Tick: {state['economy_timer']:.2f}"
+        (
+            f"Debug(F1): "
+            f"{'ON' if state['show_debug'] else 'OFF'}"
+        )
 
     ]
 
-    y = 10
+    for line in status_lines:
 
-    for line in lines:
+        text = FONT_MEDIUM.render(
 
-        text = debug_font.render(
             line,
+
             True,
+
             (255, 255, 255)
+
         )
 
         screen.blit(
             text,
-            (10, y)
+            (
+                10,
+                y
+            )
         )
 
-        y += 25
+        y += 22
 
 
 def cleanup():
@@ -299,11 +585,24 @@ def cleanup():
 
 def main(args=None):
 
+    global FONT_SMALL
+    global FONT_MEDIUM
+
     process_command_line_args(
         args or []
     )
 
     pygame.init()
+
+    FONT_SMALL = pygame.font.SysFont(
+        None,
+        16
+    )
+
+    FONT_MEDIUM = pygame.font.SysFont(
+        None,
+        24
+    )
 
     screen = pygame.display.set_mode(
 
@@ -333,7 +632,9 @@ def main(args=None):
             / 1000.0
         )
 
-        handle_events(state)
+        handle_events(
+            state
+        )
 
         update(
             state,
@@ -349,10 +650,15 @@ def main(args=None):
         )
 
         render(
+
             screen,
+
             state,
+
             camera,
+
             assets
+
         )
 
         pygame.display.flip()
