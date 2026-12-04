@@ -177,7 +177,6 @@ def update(state, dt):
     #
 
     for ship in state["ships"]:
-
         state["trader_ai"].update(
             ship,
             state,
@@ -322,39 +321,39 @@ def render(screen, state, camera, assets):
     #
     # Planets
     #
-
     for planet in state["planets"]:
 
         sx = planet.x - camera.x
         sy = planet.y - camera.y
 
-        pygame.draw.circle(
+        planet.draw(
             screen,
-            PLANET_COLOUR,
             (
                 int(sx),
                 int(sy)
-            ),
-            planet.radius
+            )
         )
+#        pygame.draw.circle(
+#            screen,
+#            PLANET_COLOUR,
+#            (
+#                int(sx),
+#                int(sy)
+#            ),
+#            planet.radius
+#        )
 
         if state["show_debug"]:
+            prices = (planet.get_market_summary())
             draw_info_panel(
                 screen,
                 int(sx),
-                int(
-                    sy
-                    - planet.radius
-                    - 80
-                ),
+                int(sy - planet.radius - 90),
                 [
                     planet.name,
-                    f"Food: {int(planet.inventory['food'])}",
-                    (
-                        f"Minerals: "
-                        f"{int(planet.inventory['minerals'])}"
-                    ),
-                    f"Fuel: {int(planet.inventory['fuel'])}"
+                    f"F: {int(planet.inventory['food'])} @ $: {prices['food']}",
+                    f"M: {int(planet.inventory['minerals'])} @ $: {prices['minerals']}",
+                    f"Fuel: {int(planet.inventory['fuel'])} @ $: {prices['fuel']}"
                 ],
                 PLANET_LABEL_COLOUR
             )
@@ -362,7 +361,6 @@ def render(screen, state, camera, assets):
     #
     # Stations
     #
-
     for station in state["stations"]:
         sx = station.x - camera.x
         sy = station.y - camera.y
@@ -378,20 +376,16 @@ def render(screen, state, camera, assets):
         )
 
         if state["show_debug"]:
+            prices = (station.get_market_summary())
             draw_info_panel(
                 screen,
                 int(sx),
-                int(
-                    sy - 90
-                ),
+                int(sy - 90),
                 [
                     station.name,
-                    f"Food: {int(station.inventory['food'])}",
-                    (
-                        f"Minerals: "
-                        f"{int(station.inventory['minerals'])}"
-                    ),
-                    f"Fuel: {int(station.inventory['fuel'])}"
+                    f"F: {int(station.inventory['food'])} @ $: {prices['food']}",
+                    f"M: {int(station.inventory['minerals'])} @ $: {prices['minerals']}",
+                    f"Fuel: {int(station.inventory['fuel'])} @ $: {prices['fuel']}"
                 ],
                 STATION_LABEL_COLOUR
             )
@@ -399,7 +393,6 @@ def render(screen, state, camera, assets):
     #
     # AI Ships
     #
-
     for ship in state["ships"]:
         sx = ship.x - camera.x
         sy = ship.y - camera.y
@@ -449,6 +442,15 @@ def render(screen, state, camera, assets):
                 ship.velocity_x,
                 ship.velocity_y
             )
+            cargo_items = []
+            for commodity, amount in ship.inventory.items():
+                if amount > 0:
+                    cargo_items.append(f"{commodity}")
+
+            cargo_text = ", ".join(cargo_items)
+
+            if not cargo_text:
+                cargo_text = "Empty"
             draw_info_panel(
                 screen,
                 int(sx),
@@ -458,15 +460,17 @@ def render(screen, state, camera, assets):
                 [
                     ship.name,
                     f"${int(ship.credits)}",
+                    f"Fuel: {ship.current_fuel:.0f}",
+                    f"Mass: {ship.mass:.0f}",
+                    f"PPD: {ship.current_profit_per_day:.2f}"
+                    f"Score: {ship.current_route_score:.2f}"
+                    f"Speed: {current_speed:.1f}/{ship.max_speed:.1f}",
+                    f"State: {ship.state}",
                     (
-                        f"Cargo: "
+                        f"Cargo: ({cargo_text}) "
                         f"{cargo_total}/"
                         f"{ship.cargo_capacity}"
                     ),
-                    f"Fuel: {ship.fuel:.0f}",
-                    f"Mass: {ship.mass:.0f}",
-                    f"Speed: {current_speed:.1f}/{ship.max_speed:.1f}",
-                    f"State: {ship.state}",
                     f"Target: {target_name}"
                 ],
                 SHIP_LABEL_COLOUR

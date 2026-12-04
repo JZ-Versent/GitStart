@@ -41,3 +41,13 @@ COMMODITIES = {
         "target_stock": 10
     }
 }
+
+## Helper Functions
+def get_mass(commodity):
+    return COMMODITIES[commodity]["mass"]
+
+def get_volume(commodity):
+    return COMMODITIES[commodity]["volume"]
+
+def get_target_stock(commodity):
+    return COMMODITIES[commodity]["target_stock"]

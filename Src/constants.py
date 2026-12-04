@@ -10,24 +10,20 @@ BACKGROUND_COLOR = (0, 0, 0)
 
 SECONDS_PER_GAME_DAY = 300
 
+PHYSICS_SCALE = 25
 
 ENGINE_THRUST = {
-
     1: 100,
     2: 150,
     3: 225,
     4: 340,
     5: 500
-
 }
 
-
 ENGINE_FUEL_RATE = {
-
     1: 1.0,
     2: 1.5,
     3: 2.0,
     4: 3.0,
     5: 5.0
-
 }

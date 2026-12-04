@@ -4,12 +4,13 @@ from ..constants import (
     ENGINE_THRUST,
     ENGINE_FUEL_RATE
 )
-
+from ..economy.commodities import (
+    get_mass
+)
 
 class Ship:
 
     def __init__(self, name, x, y):
-
         self.name = name
 
         self.x = x
@@ -17,23 +18,14 @@ class Ship:
 
         self.velocity_x = 0.0
         self.velocity_y = 0.0
-
         self.heading = 0.0
-
         self.credits = 1000
-
         self.cargo_capacity = 10
-
         self.weapon_level = 1
-
         self.engine_level = 1
-
         self.fuel_capacity = 100
-
-        self.fuel = 100
-
+        self.current_fuel = self.fuel_capacity
         self.inventory = {
-
             "food": 0,
             "minerals": 0,
             "fuel": 0,
@@ -41,34 +33,31 @@ class Ship:
             "cargo_upgrade": 0,
             "weapon_upgrade": 0,
             "engine_upgrade": 0
-
         }
 
         self.target = None
-
         self.route = None
-
         self.state = "idle"
-
         self.trade_memory = {}
+        self.reposition_history = []
+        self.distress = False
+        self.current_route_score = 0.0
+        self.current_profit_per_day = 0.0
 
     @property
     def hull_mass(self):
-
         return 100
 
     @property
     def cargo_mass(self):
-
         mass = 0
 
-        mass += self.inventory["food"] * 1
-        mass += self.inventory["minerals"] * 2
-        mass += self.inventory["fuel"] * 1
-
-        mass += self.inventory["cargo_upgrade"] * 5
-        mass += self.inventory["weapon_upgrade"] * 5
-        mass += self.inventory["engine_upgrade"] * 5
+        for commodity, quantity in (
+            self.inventory.items()
+        ):
+            mass += (
+                quantity * get_mass(commodity)
+            )
 
         return mass
 
@@ -76,33 +65,18 @@ class Ship:
     def upgrade_mass(self):
 
         return (
-
             (self.cargo_capacity - 10) * 2
-
             +
-
             self.weapon_level * 10
-
             +
-
             self.engine_level * 15
-
         )
 
     @property
     def mass(self):
 
         return (
-
-            self.hull_mass
-
-            +
-
-            self.cargo_mass
-
-            +
-
-            self.upgrade_mass
+            self.hull_mass + self.cargo_mass + self.upgrade_mass
 
         )
 
@@ -148,8 +122,9 @@ class Ship:
         dt
     ):
 
-        if self.fuel <= 0:
-
+        if self.current_fuel <= 0:
+            self.current_fuel = 0
+            self.distress = True
             return
 
         self.velocity_x += ax * dt
@@ -161,10 +136,8 @@ class Ship:
         )
 
         if speed > self.max_speed:
-
             scale = (
-                self.max_speed
-                / speed
+                self.max_speed / speed
             )
 
             self.velocity_x *= scale
@@ -176,20 +149,19 @@ class Ship:
             ]
         )
 
-        self.fuel -= (
+        self.current_fuel-= (
             fuel_rate * dt
         )
 
-        self.fuel = max(
+        self.current_fuel= max(
             0,
-            self.fuel
+            self.current_fuel
         )
 
     def update_motion(
         self,
         dt
     ):
-
         self.x += (
             self.velocity_x * dt
         )

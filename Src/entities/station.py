@@ -74,3 +74,16 @@ class Station:
             self.inventory[commodity]
 
         )
+
+    def get_market_summary(self):
+        return {
+            "food": self.get_price(
+                "food"
+            ),
+            "minerals": self.get_price(
+                "minerals"
+            ),
+            "fuel": self.get_price(
+                "fuel"
+            )
+        }
