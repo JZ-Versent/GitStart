@@ -188,6 +188,8 @@ def get_cached_panel(
     lines,
     border_colour
 ):
+    if len(PANEL_CACHE) > 500: 
+        PANEL_CACHE.clear()
 
     key = (
         tuple(lines),
@@ -333,15 +335,7 @@ def render(screen, state, camera, assets):
                 int(sy)
             )
         )
-#        pygame.draw.circle(
-#            screen,
-#            PLANET_COLOUR,
-#            (
-#                int(sx),
-#                int(sy)
-#            ),
-#            planet.radius
-#        )
+
 
         if state["show_debug"]:
             prices = (planet.get_market_summary())
@@ -364,14 +358,12 @@ def render(screen, state, camera, assets):
     for station in state["stations"]:
         sx = station.x - camera.x
         sy = station.y - camera.y
-        pygame.draw.rect(
+
+        station.draw(
             screen,
-            STATION_COLOUR,
-            pygame.Rect(
-                sx - 20,
-                sy - 20,
-                40,
-                40
+            (
+                int(sx),
+                int(sy)
             )
         )
 
@@ -462,8 +454,8 @@ def render(screen, state, camera, assets):
                     f"${int(ship.credits)}",
                     f"Fuel: {ship.current_fuel:.0f}",
                     f"Mass: {ship.mass:.0f}",
-                    f"PPD: {ship.current_profit_per_day:.2f}"
-                    f"Score: {ship.current_route_score:.2f}"
+                    f"PPD: {ship.current_profit_per_day:.2f}",
+                    f"Score: {ship.current_route_score:.2f}",
                     f"Speed: {current_speed:.1f}/{ship.max_speed:.1f}",
                     f"State: {ship.state}",
                     (

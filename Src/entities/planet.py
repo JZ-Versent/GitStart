@@ -13,7 +13,7 @@ class Planet:
         self.name = name
         self.x = x
         self.y = y
-        self.radius = 50
+        self.radius = 60
         self.manufacturing_multiplier = 1.5
         self.inventory = {
             "food":

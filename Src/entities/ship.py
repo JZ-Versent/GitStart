@@ -20,7 +20,7 @@ class Ship:
         self.velocity_y = 0.0
         self.heading = 0.0
         self.credits = 1000
-        self.cargo_capacity = 10
+        self.cargo_capacity = 100
         self.weapon_level = 1
         self.engine_level = 1
         self.fuel_capacity = 100
@@ -43,6 +43,12 @@ class Ship:
         self.distress = False
         self.current_route_score = 0.0
         self.current_profit_per_day = 0.0
+        # Dynamic ship values
+        self.refuel_cooldowns = {}   # dict: port object -> seconds remaining (float)
+        self.fill_up = False         # bool
+        self.fill_up_timer = 0.0     # float, seconds
+        self.replan_timer = 0.0      # float, seconds
+        self.plan_fuel_limited = False  # bool
 
     @property
     def hull_mass(self):
