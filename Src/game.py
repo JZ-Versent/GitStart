@@ -447,7 +447,7 @@ def render(screen, state, camera, assets):
                 screen,
                 int(sx),
                 int(
-                    sy - 150
+                    sy - 180
                 ),
                 [
                     ship.name,

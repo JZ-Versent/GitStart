@@ -1,5 +1,6 @@
 import math
 
+from .entity import Entity
 from ..constants import (
     ENGINE_THRUST,
     ENGINE_FUEL_RATE
@@ -8,13 +9,17 @@ from ..economy.commodities import (
     get_mass
 )
 
-class Ship:
+
+class Ship(Entity):
+
+    # Upgrade effects and limits
+    CARGO_UPGRADE_CAPACITY = 10     # extra cargo slots per cargo upgrade
+    MAX_CARGO_CAPACITY = 200
+    MAX_WEAPON_LEVEL = 5
+    MAX_ENGINE_LEVEL = max(ENGINE_THRUST)    # as many levels as the thrust table has
 
     def __init__(self, name, x, y):
-        self.name = name
-
-        self.x = x
-        self.y = y
+        super().__init__(name, x, y)
 
         self.velocity_x = 0.0
         self.velocity_y = 0.0
@@ -43,12 +48,26 @@ class Ship:
         self.distress = False
         self.current_route_score = 0.0
         self.current_profit_per_day = 0.0
-        # Dynamic ship values
-        self.refuel_cooldowns = {}   # dict: port object -> seconds remaining (float)
-        self.fill_up = False         # bool
-        self.fill_up_timer = 0.0     # float, seconds
-        self.replan_timer = 0.0      # float, seconds
-        self.plan_fuel_limited = False  # bool
+
+        # (gross margin, fuel cost, duration) of the current plan; lets the
+        # AI estimate what an upgrade would be worth. None = no plan.
+        self.plan_economics = None
+
+        # Captain personality (0 = cautious, 1 = reckless). Used by TraderAI.
+        self.risk_tolerance = 0.5
+
+        # Trader AI working state
+        self.replan_timer = 0.0     # seconds until a idle ship replans
+        self.pause_timer = 0.0      # >0 while holding position for a transfer
+        self.rescue_timer = 0.0     # seconds until a seller re-offers fuel
+        self.stranded = False       # out of fuel and waiting for help
+        self.busy_fraction = 1.0    # recent share of time spent working (not idle)
+
+        # Statistics
+        self.times_stranded = 0
+        self.rescues_given = 0
+        self.rescues_received = 0
+        self.self_rescues = 0
 
     @property
     def hull_mass(self):
@@ -67,15 +86,26 @@ class Ship:
 
         return mass
 
-    @property
-    def upgrade_mass(self):
+    def upgrade_mass_for(self, cargo_capacity, engine_level=None):
+        """Upgrade mass if the hold had `cargo_capacity` slots and the engine
+        were at `engine_level` (defaults to the current level)."""
+
+        if engine_level is None:
+            engine_level = self.engine_level
 
         return (
-            (self.cargo_capacity - 10) * 2
+            (cargo_capacity - 10) * 2
             +
             self.weapon_level * 10
             +
-            self.engine_level * 15
+            engine_level * 15
+        )
+
+    @property
+    def upgrade_mass(self):
+
+        return self.upgrade_mass_for(
+            self.cargo_capacity
         )
 
     @property
@@ -111,15 +141,68 @@ class Ship:
 
         )
 
-    def distance_to(self, entity):
+    #
+    # Upgrades
+    #
 
-        return math.hypot(
+    def can_install(self, upgrade):
+        """Would this upgrade have any effect (i.e. are we below its limit)?"""
 
-            entity.x - self.x,
+        if upgrade == "cargo_upgrade":
+            return (
+                self.cargo_capacity
+                + self.CARGO_UPGRADE_CAPACITY
+                <= self.MAX_CARGO_CAPACITY
+            )
 
-            entity.y - self.y
+        if upgrade == "weapon_upgrade":
+            return self.weapon_level < self.MAX_WEAPON_LEVEL
 
-        )
+        if upgrade == "engine_upgrade":
+            return self.engine_level < self.MAX_ENGINE_LEVEL
+
+        return False
+
+    def install_upgrade(self, upgrade):
+        """Fit an upgrade to the ship. Installed upgrades become part of the
+        ship (they raise upgrade_mass) and do not use cargo space."""
+
+        if not self.can_install(upgrade):
+            return False
+
+        if upgrade == "cargo_upgrade":
+            self.cargo_capacity += self.CARGO_UPGRADE_CAPACITY
+
+        elif upgrade == "weapon_upgrade":
+            self.weapon_level += 1
+
+        elif upgrade == "engine_upgrade":
+            # More thrust and a faster ship, but also more mass and a higher
+            # fuel burn rate (see ENGINE_THRUST / ENGINE_FUEL_RATE).
+            self.engine_level += 1
+
+        return True
+
+    def buy_upgrade(self, post, upgrade):
+        """Buy one upgrade from a planet or station and fit it.
+        Returns the price paid, or None if the purchase didn't happen."""
+
+        if not self.can_install(upgrade):
+            return None
+
+        if post.inventory.get(upgrade, 0) < 1:
+            return None
+
+        price = post.quote(upgrade, 1, "buy")
+
+        if self.credits < price:
+            return None
+
+        post.inventory[upgrade] -= 1
+        self.credits -= price
+        self.install_upgrade(upgrade)
+
+        return price
 
     def apply_thrust(
         self,
@@ -155,11 +238,11 @@ class Ship:
             ]
         )
 
-        self.current_fuel-= (
+        self.current_fuel -= (
             fuel_rate * dt
         )
 
-        self.current_fuel= max(
+        self.current_fuel = max(
             0,
             self.current_fuel
         )
