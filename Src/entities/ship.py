@@ -1,5 +1,6 @@
 import math
 
+from .captain import Captain
 from .entity import Entity
 from ..constants import (
     ENGINE_THRUST,
@@ -53,8 +54,13 @@ class Ship(Entity):
         # AI estimate what an upgrade would be worth. None = no plan.
         self.plan_economics = None
 
-        # Captain personality (0 = cautious, 1 = reckless). Used by TraderAI.
-        self.risk_tolerance = 0.5
+        # The captain's permanent personality (see captain.py). Each ship gets
+        # its own random one, so a fleet does not behave identically.
+        self.captain = Captain.random()
+
+        # The chain of (commodity, destination name, quantity) the AI last
+        # planned. Only its first leg is executed before the ship replans.
+        self.plan_chain = []
 
         # Trader AI working state
         self.replan_timer = 0.0     # seconds until a idle ship replans
@@ -68,6 +74,28 @@ class Ship(Entity):
         self.rescues_given = 0
         self.rescues_received = 0
         self.self_rescues = 0
+
+    # The captain's traits, readable and writable straight from the ship.
+    intelligence = property(
+        lambda self: self.captain.intelligence,
+        lambda self, v: setattr(self.captain, "intelligence", v)
+    )
+    risk_tolerance = property(
+        lambda self: self.captain.risk_tolerance,
+        lambda self, v: setattr(self.captain, "risk_tolerance", v)
+    )
+    greed = property(
+        lambda self: self.captain.greed,
+        lambda self, v: setattr(self.captain, "greed", v)
+    )
+    patience = property(
+        lambda self: self.captain.patience,
+        lambda self, v: setattr(self.captain, "patience", v)
+    )
+    personality_seed = property(
+        lambda self: self.captain.personality_seed,
+        lambda self, v: setattr(self.captain, "personality_seed", v)
+    )
 
     @property
     def hull_mass(self):

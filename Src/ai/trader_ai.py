@@ -2,6 +2,7 @@ import math
 
 from ..constants import ENGINE_FUEL_RATE, ENGINE_THRUST
 from ..economy.commodities import get_mass
+from .chain_planner import ChainPlanner
 
 #
 # TraderAI - "dock and plan" model
@@ -34,9 +35,6 @@ CHEAP_FUEL_THRESHOLD = 0.90    # top up when fuel is this much cheaper than aver
 TOPUP_MAX_SPEND_RATIO = 0.25   # ...spending at most this share of cash
 
 # --- Trade planning ----------------------------------------------------------
-WORKING_CAPITAL_RATIO = 0.25   # share of cash never committed to a single plan
-LOADING_TIME_PER_UNIT = 0.05
-UNLOADING_TIME_PER_UNIT = 0.05
 POSITION_VALUE_RADIUS = 1000
 POSITION_VALUE_WEIGHT = 5
 REPLAN_INTERVAL = 2.0          # seconds between replans when nothing is feasible
@@ -61,6 +59,7 @@ AI_SHIP_DEFAULTS = {
     "self_rescues": 0,
     "plan_economics": None,
     "busy_fraction": 1.0,
+    "plan_chain": [],
 }
 
 # --- Upgrades ----------------------------------------------------------------
@@ -73,6 +72,9 @@ UPGRADE_MAX_SPEND_RATIO = 0.5    # ...and costs no more than this share of cash
 
 
 class TraderAI:
+
+    def __init__(self):
+        self.planner = ChainPlanner(self)
 
     # ======================================================================
     # Captain profile (hook for the PDF's personality system)
@@ -278,19 +280,20 @@ class TraderAI:
     # ======================================================================
     # Fuel planning: fuel is part of the leg, not a separate mode
     # ======================================================================
-    def plan_fuel(self, ship, stock, current_fuel, fuel_required, destination, world):
+    def plan_fuel(self, ship, stock, current_fuel, fuel_required, destination, world,
+                  reserve_target=None):
         """How much fuel to buy at a port holding `stock` so a leg needing
         `fuel_required` can be flown, leaving the captain's preferred reserve on
         arrival. Returns None if the destination is unreachable. A thin reserve
         is allowed - it just carries an expected stranding cost."""
         cap = ship.fuel_capacity
         risk, reserve_ratio, _ = self.captain(ship)
-        empty_mass = ship.hull_mass + ship.upgrade_mass
-
-        reserve_target = (
-            self.fuel_to_safety(ship, destination.x, destination.y, world, empty_mass)
-            + cap * reserve_ratio
-        )
+        if reserve_target is None:
+            empty_mass = ship.hull_mass + ship.upgrade_mass
+            reserve_target = (
+                self.fuel_to_safety(ship, destination.x, destination.y, world, empty_mass)
+                + cap * reserve_ratio
+            )
         ideal = min(cap, fuel_required + reserve_target)
         buy = max(0.0, ideal - current_fuel)
         buy = min(buy, cap - current_fuel, stock)
@@ -468,143 +471,58 @@ class TraderAI:
         ship.state = "sell"
 
     def plan_next_leg(self, ship, port, world):
-        """Best (source -> destination, commodity) trade by profit per day,
-        starting from this port. Sources other than this port mean a deadhead
-        leg first. Fuel for the next leg is planned here and now."""
-        entities = world["planets"] + world["stations"]
-
-        free_capacity = ship.cargo_capacity - self.cargo_load(ship)
-        if free_capacity <= 0:
+        """Plan a multi-port chain with the captain's own depth and judgement,
+        then execute ONLY its first leg. (We replan on arrival, with real prices.)"""
+        chain = self.planner.plan(ship, port, world)
+        if chain is None:
             return False
 
-        port_fuel_price = max(0.01, port.get_price("fuel"))
-        port_fuel_stock = port.inventory.get("fuel", 0)
-        working_capital = ship.credits * WORKING_CAPITAL_RATIO
-        incoming, outgoing = self.pending_flows(ship, world)
+        first = chain.legs[0]
 
-        best = None
-        best_score = -float("inf")
+        ship.current_route_score = chain.score
+        ship.current_profit_per_day = chain.raw_profit / max(1.0, chain.elapsed)
+        ship.plan_economics = (chain.gross, chain.burn, chain.elapsed)
+        ship.plan_chain = [
+            (leg.commodity, leg.destination.name, leg.quantity)
+            for leg in chain.legs
+        ]
 
-        for commodity in GOODS:
-            for source in entities:
-                at_port = source is port
-                buy_price = max(0.01, source.get_price(commodity))
-                taken = outgoing.get((source, commodity), 0)
-                available = int(source.inventory.get(commodity, 0) - taken)
-                if available <= 0:
-                    continue
+        # Fuel for this leg is bought now, as part of the plan.
+        self.buy_fuel(ship, port, first.fuel_buy)
 
-                if at_port:
-                    leg1, fuel1, fp1 = 0.0, 0.0, None
-                    fuel_at_source = ship.current_fuel
-                else:
-                    leg1 = ship.distance_to(source)
-                    fuel1 = self.fuel_for_distance(ship, leg1)
-                    fp1 = self.plan_fuel(
-                        ship, port_fuel_stock, ship.current_fuel, fuel1, source, world
-                    )
-                    if fp1 is None:
-                        continue
-                    fuel_at_source = ship.current_fuel + fp1["buy"] - fuel1
-
-                cash = ship.credits - working_capital
-                if fp1:
-                    cash -= fp1["buy"] * port_fuel_price
-                if cash <= 0:
-                    continue
-
-                q_est = min(free_capacity, available, int(cash / buy_price))
-                if q_est <= 0:
-                    continue
-                buy_price = self.quote_at(source, commodity, q_est, "buy", -taken)
-
-                source_fuel_price = max(0.01, source.get_price("fuel"))
-                source_fuel_stock = source.inventory.get("fuel", 0)
-                leg1_time = self.travel_time_for_distance(ship, leg1) if leg1 > 0 else 0.0
-
-                for destination in entities:
-                    if destination is source:
-                        continue
-
-                    leg2 = math.hypot(destination.x - source.x, destination.y - source.y)
-                    loaded_mass = ship.mass + q_est * get_mass(commodity)
-                    fuel2 = self.fuel_for_distance(ship, leg2, loaded_mass)
-                    fp2 = self.plan_fuel(
-                        ship, source_fuel_stock, fuel_at_source, fuel2, destination, world
-                    )
-                    if fp2 is None:
-                        continue
-
-                    quantity = min(
-                        q_est,
-                        int((cash - fp2["buy"] * source_fuel_price) / buy_price),
-                    )
-                    if quantity <= 0:
-                        continue
-
-                    revenue = quantity * self.quote_at(
-                        destination, commodity, quantity, "sell",
-                        incoming.get((destination, commodity), 0))
-                    cost = quantity * self.quote_at(
-                        source, commodity, quantity, "buy", -taken)
-                    burn_cost = fuel1 * port_fuel_price + fuel2 * source_fuel_price
-                    strand_cost = fp2["strand_cost"] + (fp1["strand_cost"] if fp1 else 0.0)
-
-                    trip_profit = revenue - cost - burn_cost - strand_cost
-                    if trip_profit <= 0:
-                        continue
-
-                    trip_time = (
-                        leg1_time
-                        + self.travel_time_for_distance(ship, leg2, loaded_mass)
-                        + quantity * (LOADING_TIME_PER_UNIT + UNLOADING_TIME_PER_UNIT)
-                    )
-                    profit_per_day = trip_profit / max(1.0, trip_time)
-                    score = (
-                        profit_per_day
-                        + self.get_position_value(destination, world) * POSITION_VALUE_WEIGHT
-                    )
-
-                    if score > best_score:
-                        best_score = score
-                        best = (source, destination, commodity, quantity,
-                                fp1, fp2, profit_per_day,
-                                (revenue - cost, burn_cost, trip_time))
-
-        if best is None:
-            return False
-
-        source, destination, commodity, quantity, fp1, fp2, ppd, economics = best
-        ship.route = {"buy": source, "sell": destination, "commodity": commodity}
-        ship.current_route_score = best_score
-        ship.current_profit_per_day = ppd
-        ship.plan_economics = economics
-
-        if source is port:
-            # Fuel for the loaded leg and the cargo are bought together, here.
-            self.buy_fuel(ship, port, fp2["buy"])
-            quantity = int(min(
-                quantity,
-                port.inventory[commodity],
-                ship.cargo_capacity - self.cargo_load(ship),
-            ))
-            price = self.quote(port, commodity, max(quantity, 1), "buy")
-            quantity = int(min(quantity, ship.credits // price))
-            if quantity <= 0:
-                ship.route = None
-                return False
-            price = self.quote(port, commodity, quantity, "buy")
-            port.inventory[commodity] -= quantity
-            ship.inventory[commodity] += quantity
-            ship.credits -= quantity * price
-            ship.target = destination
-            ship.state = "sell"
-        else:
-            # Deadhead to the source. Fuel for THAT leg is bought now; the loaded
-            # leg's fuel is bought at the source, after replanning with real prices.
-            self.buy_fuel(ship, port, fp1["buy"])
-            ship.target = source
+        if first.commodity is None:
+            # An empty deadhead: the chain's next leg starts at its destination.
+            following = chain.legs[1]
+            ship.route = {
+                "buy": first.destination,
+                "sell": following.destination,
+                "commodity": following.commodity,
+            }
+            ship.target = first.destination
             ship.state = "buy"
+            return True
+
+        commodity = first.commodity
+        quantity = int(min(
+            first.quantity,
+            port.inventory[commodity],
+            ship.cargo_capacity - self.cargo_load(ship),
+        ))
+        price = self.quote(port, commodity, max(quantity, 1), "buy")
+        quantity = int(min(quantity, ship.credits // price))
+        if quantity <= 0:
+            ship.route = None
+            ship.plan_chain = []
+            return False
+        price = self.quote(port, commodity, quantity, "buy")
+
+        port.inventory[commodity] -= quantity
+        ship.inventory[commodity] += quantity
+        ship.credits -= quantity * price
+
+        ship.route = {"buy": port, "sell": first.destination, "commodity": commodity}
+        ship.target = first.destination
+        ship.state = "sell"
         return True
 
     def fallback(self, ship, port, world):
@@ -613,6 +531,7 @@ class TraderAI:
         # justifying upgrades or inflating the value of a rescue stop).
         ship.current_profit_per_day = 0.0
         ship.plan_economics = None
+        ship.plan_chain = []
         entities = world["planets"] + world["stations"]
         target = self.choose_reposition_target(ship, port, world)
         if target is not None:
@@ -658,7 +577,9 @@ class TraderAI:
             if location is port or location in ship.reposition_history:
                 continue
             fuel_needed = self.estimate_fuel_needed(ship, location)
-            if fuel_needed * port_fuel_price > ship.credits * REPOSITION_MAX_COST_RATIO:
+            if fuel_needed * port_fuel_price > (
+                ship.credits * REPOSITION_MAX_COST_RATIO * (0.5 + ship.patience)
+            ):
                 continue
             if self.plan_fuel(
                 ship, port.inventory.get("fuel", 0), ship.current_fuel,
@@ -671,7 +592,8 @@ class TraderAI:
                 + max(0, 20 - location.get_price("fuel"))
                 - ship.distance_to(location) * 0.01
             )
-            if score <= here_score + REPOSITION_MIN_GAIN:
+            # Patient captains will pay more, and accept less, to reposition.
+            if score <= here_score + REPOSITION_MIN_GAIN * (1.5 - ship.patience):
                 continue
             if score > best_score:
                 best_score, best_location = score, location

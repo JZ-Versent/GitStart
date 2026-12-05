@@ -197,17 +197,13 @@ def get_cached_panel(
     )
 
     if key in PANEL_CACHE:
-
         return PANEL_CACHE[key]
 
     padding = 4
-
     line_height = 16
-
     max_width = 0
 
     for line in lines:
-
         width = FONT_SMALL.size(line)[0]
 
         max_width = max(
@@ -224,11 +220,8 @@ def get_cached_panel(
 
         len(lines) *
         line_height
-
         +
-
         padding * 2
-
     )
 
     surface = pygame.Surface(
@@ -243,29 +236,19 @@ def get_cached_panel(
     )
 
     pygame.draw.rect(
-
         surface,
-
         border_colour,
-
         surface.get_rect(),
-
         1
-
     )
 
     y = padding
 
     for line in lines:
-
         text = FONT_SMALL.render(
-
             line,
-
             True,
-
             border_colour
-
         )
 
         surface.blit(
@@ -337,7 +320,7 @@ def render(screen, state, camera, assets):
         )
 
 
-        if state["show_debug"]:
+        if 1 or state["show_debug"]:
             prices = (planet.get_market_summary())
             draw_info_panel(
                 screen,
@@ -367,7 +350,7 @@ def render(screen, state, camera, assets):
             )
         )
 
-        if state["show_debug"]:
+        if 1 or state["show_debug"]:
             prices = (station.get_market_summary())
             draw_info_panel(
                 screen,
