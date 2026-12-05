@@ -156,7 +156,10 @@ class _Search:
         self.empty_mass = ship.hull_mass + ship.upgrade_mass
         self.free = ship.cargo_capacity - ai.cargo_load(ship)
         self.floor = ship.credits * WORKING_CAPITAL_RATIO
-        self.cruise = max(1.0, 5 + ship.engine_thrust / self.empty_mass * 20)
+        self.cruise = max(
+            1.0,
+            (5 + ship.engine_thrust / self.empty_mass * 20) * ship.speed_factor
+        )
 
         cap = ship.fuel_capacity
         self.reserve_target = {

@@ -14,6 +14,8 @@ class Captain:
                      fuel reserve they will run
     greed            absolute profit per trip (1) versus profit per second (0)
     patience         weight given to later legs; willingness to reposition
+    aggression       willingness to rob other ships, and to stand and fight
+                     when attacked
     personality_seed fixes stable quirks (favourite commodities and ports) so
                      fleets with similar traits still behave differently
     """
@@ -24,12 +26,14 @@ class Captain:
         risk_tolerance=0.5,
         greed=0.5,
         patience=0.5,
-        personality_seed=0
+        personality_seed=0,
+        aggression=0.5
     ):
         self.intelligence = _clamp(intelligence)
         self.risk_tolerance = _clamp(risk_tolerance)
         self.greed = _clamp(greed)
         self.patience = _clamp(patience)
+        self.aggression = _clamp(aggression)
         self.personality_seed = personality_seed
 
         self._bias_cache = {}
@@ -43,6 +47,7 @@ class Captain:
             risk_tolerance=rng.random(),
             greed=rng.random(),
             patience=rng.random(),
+            aggression=rng.random(),
             personality_seed=rng.randrange(2 ** 31)
         )
 
@@ -63,5 +68,6 @@ class Captain:
             f"Captain(int={self.intelligence:.2f}, "
             f"risk={self.risk_tolerance:.2f}, "
             f"greed={self.greed:.2f}, "
-            f"patience={self.patience:.2f})"
+            f"patience={self.patience:.2f}, "
+            f"aggr={self.aggression:.2f})"
         )

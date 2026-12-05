@@ -19,6 +19,12 @@ class Ship(Entity):
     MAX_WEAPON_LEVEL = 5
     MAX_ENGINE_LEVEL = max(ENGINE_THRUST)    # as many levels as the thrust table has
 
+    # A ship patched up in the field limps: slower, but it also burns less fuel.
+    # The limp lasts until damage is repaired at a port.
+    LIMP_SPEED_FACTOR = 0.4
+    LIMP_FUEL_FACTOR = 0.5
+    LIMP_CLEARS_BELOW_DAMAGE = 30.0
+
     def __init__(self, name, x, y):
         super().__init__(name, x, y)
 
@@ -69,7 +75,27 @@ class Ship(Entity):
         self.stranded = False       # out of fuel and waiting for help
         self.busy_fraction = 1.0    # recent share of time spent working (not idle)
 
+        # Combat state
+        self.damage = 0.0           # 0 (pristine) .. 100 (wreck)
+        self.disabled = False       # lost a fight: dead in space, no thrust
+        self.limping = False        # field-repaired: reduced speed and fuel burn
+        self.repair_discount = False  # was disabled: ports give cheaper repairs
+        self.loot_timer = 0.0       # >0 while a winner is busy taking spoils
+        self.attack_cooldown = 0.0  # seconds before this ship may attack again
+        self.encounter_timer = 0.0  # seconds until it next looks around for targets
+        self.last_attacker = None
+
         # Statistics
+        self.relief_timer = 0.0     # seconds until a port will lend to this ship again
+        self.reliefs_received = 0
+        self.attacks_made = 0
+        self.escapes = 0
+        self.fights_won = 0
+        self.fights_lost = 0
+        self.times_disabled = 0
+        self.field_repairs_given = 0
+        self.loot_value = 0.0       # value of goods taken from victims
+        self.robbed_value = 0.0     # value of goods lost to pirates
         self.times_stranded = 0
         self.rescues_given = 0
         self.rescues_received = 0
@@ -91,6 +117,10 @@ class Ship(Entity):
     patience = property(
         lambda self: self.captain.patience,
         lambda self, v: setattr(self.captain, "patience", v)
+    )
+    aggression = property(
+        lambda self: self.captain.aggression,
+        lambda self, v: setattr(self.captain, "aggression", v)
     )
     personality_seed = property(
         lambda self: self.captain.personality_seed,
@@ -152,22 +182,72 @@ class Ship(Entity):
         ]
 
     @property
+    def speed_factor(self):
+        return self.LIMP_SPEED_FACTOR if self.limping else 1.0
+
+    @property
+    def fuel_rate_factor(self):
+        return self.LIMP_FUEL_FACTOR if self.limping else 1.0
+
+    @property
     def max_speed(self):
 
         return (
-
-            5
-
-            +
-
             (
-                self.engine_thrust
-                / self.mass
+                5
+                +
+                (
+                    self.engine_thrust
+                    / self.mass
+                )
+                * 20
             )
-
-            * 20
-
+            * self.speed_factor
         )
+
+    #
+    # Combat damage
+    #
+
+    def cripple(self, by=None):
+        """Lose a fight: dead in space until someone patches the ship up."""
+        self.disabled = True
+        self.limping = False
+        self.repair_discount = True
+        self.velocity_x = 0.0
+        self.velocity_y = 0.0
+        self.target = None
+        self.route = None
+        self.plan_chain = []
+        self.plan_economics = None
+        self.state = "disabled"
+        self.pause_timer = 0.0
+        self.loot_timer = 0.0
+        self.times_disabled += 1
+        self.last_attacker = by
+
+    def field_repair(self):
+        """Another ship gets the engines turning again. The ship can move, but
+        only slowly, until it is properly repaired at a port."""
+        if not self.disabled:
+            return False
+
+        self.disabled = False
+        self.limping = True
+        self.state = "idle"
+        self.replan_timer = 0.0
+
+        return True
+
+    def repair(self, amount):
+        """Remove `amount` damage. Clears the limp once the worst is fixed."""
+        self.damage = max(0.0, self.damage - amount)
+
+        if self.damage < self.LIMP_CLEARS_BELOW_DAMAGE:
+            self.limping = False
+
+        if self.damage <= 0.0:
+            self.repair_discount = False
 
     #
     # Upgrades
@@ -239,6 +319,11 @@ class Ship(Entity):
         dt
     ):
 
+        if self.disabled:
+            self.velocity_x = 0.0
+            self.velocity_y = 0.0
+            return
+
         if self.current_fuel <= 0:
             self.current_fuel = 0
             self.distress = True
@@ -264,6 +349,7 @@ class Ship(Entity):
             ENGINE_FUEL_RATE[
                 self.engine_level
             ]
+            * self.fuel_rate_factor
         )
 
         self.current_fuel -= (
@@ -279,6 +365,11 @@ class Ship(Entity):
         self,
         dt
     ):
+        if self.disabled:
+            self.velocity_x = 0.0
+            self.velocity_y = 0.0
+            return
+
         self.x += (
             self.velocity_x * dt
         )

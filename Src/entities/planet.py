@@ -14,7 +14,9 @@ class Planet(TradingPost):
             stock_range=(100, 1000),
             # Everything a planet builds has to be launched into space,
             # so its upgrades cost more than a station's.
-            manufacturing_multiplier=1.5
+            manufacturing_multiplier=1.5,
+            # Repairs need orbital docks and shuttles: dearer than a station.
+            repair_multiplier=1.5
         )
 
         self.radius = 60

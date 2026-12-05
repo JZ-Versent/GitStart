@@ -3,6 +3,7 @@ import math
 from ..constants import ENGINE_FUEL_RATE, ENGINE_THRUST
 from ..economy.commodities import get_mass
 from .chain_planner import ChainPlanner
+from .piracy import PiracyAI
 
 #
 # TraderAI - "dock and plan" model
@@ -60,6 +61,9 @@ AI_SHIP_DEFAULTS = {
     "plan_economics": None,
     "busy_fraction": 1.0,
     "plan_chain": [],
+    "damage": 0.0,
+    "disabled": False,
+    "limping": False,
 }
 
 # --- Upgrades ----------------------------------------------------------------
@@ -75,6 +79,7 @@ class TraderAI:
 
     def __init__(self):
         self.planner = ChainPlanner(self)
+        self.piracy = PiracyAI(self)
 
     # ======================================================================
     # Captain profile (hook for the PDF's personality system)
@@ -103,9 +108,19 @@ class TraderAI:
 
         ship.replan_timer = max(0.0, ship.replan_timer - dt)
         ship.rescue_timer = max(0.0, ship.rescue_timer - dt)
+        ship.attack_cooldown = max(0.0, ship.attack_cooldown - dt)
+        ship.relief_timer = max(0.0, ship.relief_timer - dt)
+
+        # Lost a fight: dead in space until another ship patches us up.
+        if ship.disabled:
+            ship.state = "disabled"
+            ship.target = None
+            ship.velocity_x = 0.0
+            ship.velocity_y = 0.0
+            return
 
         # Running average of how much of its time the ship spends working.
-        busy = 1.0 if ship.state in ("buy", "sell", "reposition", "divert") else 0.0
+        busy = 1.0 if ship.state in ("buy", "sell", "reposition", "divert", "repair") else 0.0
         ship.busy_fraction += (busy - ship.busy_fraction) * min(1.0, dt / BUSY_TIME_CONSTANT)
 
         # Holding position while a fuel transfer completes.
@@ -123,6 +138,10 @@ class TraderAI:
         if ship.stranded:
             # Fuel arrived from somewhere (rescue / self-rescue).
             self.resume_after_fuel(ship)
+
+        # Spot a victim? (Also the way a "rescue" can turn into a robbery.)
+        if self.piracy.scan(ship, world, dt):
+            return
 
         # Offer fuel to any stranded ship we happen to be next to.
         if ship.rescue_timer <= 0:
@@ -157,7 +176,7 @@ class TraderAI:
         """Accelerate -> cruise -> decelerate. `mass` prices a loaded leg."""
         mass = mass or ship.mass
         accel = max(0.01, ship.engine_thrust / mass * 20)
-        vmax = max(1.0, 5 + ship.engine_thrust / mass * 20)   # = Ship.max_speed
+        vmax = max(1.0, (5 + ship.engine_thrust / mass * 20) * ship.speed_factor)   # = Ship.max_speed
         ramp_distance = vmax * vmax / accel
         if distance >= ramp_distance:
             return 2 * vmax / accel + (distance - ramp_distance) / vmax
@@ -166,7 +185,7 @@ class TraderAI:
     def fuel_for_distance(self, ship, distance, mass=None):
         # apply_thrust() burns fuel every frame the engine is on.
         _, _, margin = self.captain(ship)
-        rate = ENGINE_FUEL_RATE[ship.engine_level]
+        rate = ENGINE_FUEL_RATE[ship.engine_level] * ship.fuel_rate_factor
         return rate * self.travel_time_for_distance(ship, distance, mass) * margin
 
     def estimate_fuel_needed(self, ship, destination):
@@ -331,8 +350,14 @@ class TraderAI:
         # 1. Cargo: sell here or carry on (carrying on buys fuel for that leg).
         self.handle_cargo(ship, port, world)
 
+        self.piracy.relief(ship, port)
+
+        # 1a. Repairs (may send a badly damaged ship to a cheaper port instead).
+        self.piracy.service_ship(ship, port, world, allow_trip=ship.target is None)
+
         # 1b. Invest in the ship if it will pay off (changes capacity before planning).
         self.consider_upgrades(ship, port)
+        self.piracy.consider_weapon_upgrade(ship, port)
 
         # 2. Nothing left to deliver: plan the next leg (cargo + fuel together).
         if ship.target is None:
@@ -613,6 +638,13 @@ class TraderAI:
             ship.target = route["sell"]
             ship.state = "sell"
             return
+        # Limping or damaged? Head where repairs are cheapest.
+        if ship.limping or ship.damage >= 10.0:
+            stop = self.piracy.choose_repair_stop(ship, world)
+            if stop is not None:
+                ship.target = stop
+                ship.state = "repair"
+                return
         stop = self.choose_fuel_stop(ship, world)
         if stop is not None:
             ship.target = stop
@@ -726,11 +758,18 @@ class TraderAI:
 
     def offer_rescues(self, ship, world):
         for other in world["ships"]:
-            if other is ship or not getattr(other, "stranded", False):
+            if other is ship:
+                continue
+            disabled = getattr(other, "disabled", False)
+            if not disabled and not getattr(other, "stranded", False):
                 continue
             if ship.distance_to(other) > SHIP_TRADE_RANGE:
                 continue
-            if self.try_rescue(ship, other, world):
+            if disabled:
+                helped = self.piracy.try_field_repair(ship, other, world)
+            else:
+                helped = self.try_rescue(ship, other, world)
+            if helped:
                 return
             ship.rescue_timer = RESCUE_RETRY_INTERVAL
 
@@ -748,7 +787,7 @@ class TraderAI:
         # Cost of stopping and getting going again.
         speed = math.hypot(seller.velocity_x, seller.velocity_y)
         accel = max(0.01, seller.engine_thrust / seller.mass * 20)
-        rate = ENGINE_FUEL_RATE[seller.engine_level]
+        rate = ENGINE_FUEL_RATE[seller.engine_level] * seller.fuel_rate_factor
         stop_and_restart_fuel = rate * (2 * speed / accel)
         decel_fuel = rate * (speed / accel)
         delay = speed / accel + RESCUE_TRANSFER_TIME

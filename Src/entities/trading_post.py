@@ -31,6 +31,14 @@ RECIPES = {
 }
 
 
+#
+# Ship repairs. Credits per point of damage, scaled by the post's
+# repair_multiplier. Ships that were disabled in a fight get a discount.
+#
+REPAIR_COST_PER_POINT = 4.0
+DISABLED_REPAIR_DISCOUNT = 0.5
+
+
 class TradingPost(Entity):
     """Common behaviour of planets and stations: they hold stock, quote prices
     that depend on that stock, and manufacture upgrades from raw goods."""
@@ -42,7 +50,8 @@ class TradingPost(Entity):
         y,
         stock_range,
         manufacturing_multiplier=1.0,
-        manufacturing_capacity=None
+        manufacturing_capacity=None,
+        repair_multiplier=1.0
     ):
         super().__init__(name, x, y)
 
@@ -65,6 +74,9 @@ class TradingPost(Entity):
         if manufacturing_capacity is None:
             manufacturing_capacity = random.randint(3, 8)
         self.manufacturing_capacity = manufacturing_capacity
+
+        # Price multiplier on ship repairs (planets cost more than stations).
+        self.repair_multiplier = repair_multiplier
 
         self.manufacturing_timer = 0.0
         self.manufacturing_interval = 10.0
@@ -175,6 +187,44 @@ class TradingPost(Entity):
             0.01,
             self.price_at_stock(commodity, stock)
         )
+
+    #
+    # Ship repairs
+    #
+
+    def repair_price_per_point(self, ship):
+        price = REPAIR_COST_PER_POINT * self.repair_multiplier
+
+        if ship.repair_discount:
+            price *= DISABLED_REPAIR_DISCOUNT
+
+        return price
+
+    def repair_quote(self, ship):
+        """Credits to remove all of `ship`'s damage here."""
+        return ship.damage * self.repair_price_per_point(ship)
+
+    def repair_ship(self, ship, budget=None):
+        """Repair as much damage as `budget` credits (default: all the ship's
+        credits) pays for. Returns the price paid."""
+        if ship.damage <= 0:
+            return 0.0
+
+        if budget is None:
+            budget = ship.credits
+
+        budget = min(budget, ship.credits)
+        per_point = self.repair_price_per_point(ship)
+
+        points = min(ship.damage, budget / per_point)
+        if points <= 0:
+            return 0.0
+
+        cost = points * per_point
+        ship.credits = max(0.0, ship.credits - cost)
+        ship.repair(points)
+
+        return cost
 
     def get_market_summary(self):
         return {

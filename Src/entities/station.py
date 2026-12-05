@@ -26,7 +26,8 @@ class Station(TradingPost):
             x,
             y,
             stock_range=(100, 500),
-            manufacturing_multiplier=1.0
+            manufacturing_multiplier=1.0,
+            repair_multiplier=1.0
         )
 
         self.size = 60
