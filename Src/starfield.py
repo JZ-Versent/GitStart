@@ -12,9 +12,9 @@ def generate_star_layer(count, size, colour, parallax):
 
 def create_starfield():
     return [
-        generate_star_layer(400, 1, (64,64,64), 0.2),
-        generate_star_layer(250, 2, (99,99,99), 0.5),
-        generate_star_layer(125, 3, (128,128,128), 0.8),
+        generate_star_layer(WORLD_WIDTH // 6, 1, (64,64,64), 0.2),
+        generate_star_layer(WORLD_WIDTH // 7, 2, (99,99,99), 0.5),
+        generate_star_layer(WORLD_WIDTH // 8, 3, (128,128,128), 0.8),
     ]
 
 def render_starfield(screen,camera,layers):

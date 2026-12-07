@@ -38,7 +38,7 @@ MAX_WRECKS = 60
 # --- Birth ------------------------------------------------------------------------
 SHIPYARD_DM_COST = 30
 SHIPYARD_COOLDOWN_DAYS = 1.0
-MAX_POPULATION_FACTOR = 1.0       # 1.0 = ships are only built to replace losses
+MAX_POPULATION_FACTOR = 1.25       # 1.0 = ships are only built to replace losses
 LAUNCH_DISTANCE = (20.0, 45.0)  # new ships appear this far from their planet's centre
 
 
