@@ -1,6 +1,10 @@
 from .commodities import COMMODITIES
 
 
+PRICE_FLOOR = 0.4
+PRICE_CEILING = 4.0
+
+
 def get_price(commodity, stock):
 
     base_price = COMMODITIES[commodity]["base_price"]
@@ -12,8 +16,8 @@ def get_price(commodity, stock):
     modifier = target_stock / stock
 
     modifier = max(
-        0.5,
-        min(modifier, 3.0)
+        PRICE_FLOOR,
+        min(modifier, PRICE_CEILING)
     )
 
     return int(base_price * modifier)

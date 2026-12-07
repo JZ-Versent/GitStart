@@ -14,6 +14,13 @@ OPERATING_COSTS = {
     "minerals": (20, 50)
 }
 
+#
+# Only stations can harvest dark matter. Each station gets its own harvest
+# rate (units per game day) and stores at most DARK_MATTER_CAP.
+#
+DARK_MATTER_RATE = (0.60, 1.00)
+DARK_MATTER_CAP = 200
+
 # Manufacturing never dips into this many game days of operating costs.
 OPERATING_RESERVE_DAYS = 2
 
@@ -31,6 +38,9 @@ class Station(TradingPost):
         )
 
         self.size = 60
+
+        self.dark_matter_rate = random.uniform(*DARK_MATTER_RATE)
+        self._dark_matter_progress = 0.0     # fraction of a unit harvested so far
 
         # Units consumed per game day just to operate.
         self.operating_costs = {
@@ -61,6 +71,16 @@ class Station(TradingPost):
             self.inventory[commodity] = max(
                 0.0,
                 self.inventory[commodity] - rate * day_fraction
+            )
+
+        # Harvest dark matter, one whole unit at a time.
+        self._dark_matter_progress += self.dark_matter_rate * day_fraction
+        whole = int(self._dark_matter_progress)
+        if whole > 0:
+            self._dark_matter_progress -= whole
+            self.inventory["dark_matter"] = min(
+                DARK_MATTER_CAP,
+                self.inventory["dark_matter"] + whole
             )
 
         super().update(dt)

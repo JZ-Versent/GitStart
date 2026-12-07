@@ -44,7 +44,7 @@ LOOT_FUEL_FRACTION = 0.8      # most of a loser's TANK a winner can siphon
 LOOT_TIME_BASE = 3.0          # seconds a winner spends taking its spoils...
 LOOT_TIME_PER_UNIT = 0.05     # ...plus this per unit moved
 
-LOOTABLE_GOODS = ("food", "minerals", "fuel")
+LOOTABLE_GOODS = ("food", "minerals", "fuel", "dark_matter")
 
 
 def combat_power(ship):
@@ -126,7 +126,7 @@ def good_value(commodity):
     return COMMODITIES[commodity]["base_price"]
 
 
-def take_spoils(winner, loser, value_of=None):
+def take_spoils(winner, loser, value_of=None, siphon_fuel=True):
     """The winner takes whatever it can use from the loser: cargo that fits in
     its hold (most valuable first) and fuel siphoned from the loser's tank.
     Credits are not taken.
@@ -158,7 +158,7 @@ def take_spoils(winner, loser, value_of=None):
         loser.current_fuel * LOOT_FUEL_FRACTION,
         winner.fuel_capacity - winner.current_fuel
     )
-    siphoned = max(0.0, siphoned)
+    siphoned = max(0.0, siphoned) if siphon_fuel else 0.0
 
     loser.current_fuel -= siphoned
     winner.current_fuel += siphoned

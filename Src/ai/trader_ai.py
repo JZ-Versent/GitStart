@@ -2,6 +2,7 @@ import math
 
 from ..constants import ENGINE_FUEL_RATE, ENGINE_THRUST
 from ..economy.commodities import get_mass
+from ..entities import ship as ship_module
 from .chain_planner import ChainPlanner
 from .piracy import PiracyAI
 
@@ -24,7 +25,7 @@ from .piracy import PiracyAI
 TRADE_RANGE = 50
 SHIP_TRADE_RANGE = 50
 
-GOODS = ("food", "minerals", "fuel")
+GOODS = ("food", "minerals", "fuel", "dark_matter")
 
 # --- Fuel planning ---------------------------------------------------------
 BASE_FUEL_MARGIN = 1.15        # safety multiplier on physics-based fuel estimates
@@ -64,15 +65,28 @@ AI_SHIP_DEFAULTS = {
     "damage": 0.0,
     "disabled": False,
     "limping": False,
+    "fill_ratio": 1.0,
+    "distress_ignore": {},
+    "helpers": {},
 }
 
 # --- Upgrades ----------------------------------------------------------------
 UPGRADE_CANDIDATES = ("cargo_upgrade", "engine_upgrade")   # weapons have no economic value yet
 ROUTE_COMPETITION_AWARE = True   # price in other ships' cargo already heading to the same port
 BUSY_TIME_CONSTANT = 300.0       # seconds over which a ship's "busy" average moves
-UPGRADES_ENABLED = False         # off by default: in a supply-limited market buying upgrades loses money (see notes)
-UPGRADE_PAYBACK_SECONDS = 300    # buy a cargo upgrade only if it should repay itself within this (conservative: see notes)
-UPGRADE_MAX_SPEND_RATIO = 0.5    # ...and costs no more than this share of cash
+UPGRADES_ENABLED = True
+# How long a captain will wait for an upgrade to pay for itself. The base is
+# stretched or squeezed by patience (x0.5 .. x1.5) and by the captain's own
+# taste for that kind of upgrade (x0.6 .. x1.4), so the same offer tempts some
+# captains and not others. A typical cargo upgrade repays in 2,000-7,000 s, so
+# only patient captains who favour it buy early.
+UPGRADE_PAYBACK_BASE = 300.0
+UPGRADE_TASTE_SPREAD = 0.4
+UPGRADE_SPEND_RATIO_BASE = 0.35  # share of cash one upgrade may cost: 0.35 .. 0.65 with risk tolerance
+UPGRADE_SPEND_RATIO_RISK = 0.30
+UPGRADE_WORKING_CAPITAL = 300.0  # cash left after buying, so the ship can still trade
+SALVAGE_SETTLE = 1.0                # seconds to wait after reaching a wreck before replanning
+FILL_TIME_CONSTANT = 0.3         # how quickly fill_ratio follows the latest trip
 
 
 class TraderAI:
@@ -109,6 +123,7 @@ class TraderAI:
         ship.replan_timer = max(0.0, ship.replan_timer - dt)
         ship.rescue_timer = max(0.0, ship.rescue_timer - dt)
         ship.attack_cooldown = max(0.0, ship.attack_cooldown - dt)
+        self.piracy.advance(ship, world, dt)
         ship.relief_timer = max(0.0, ship.relief_timer - dt)
 
         # Lost a fight: dead in space until another ship patches us up.
@@ -117,10 +132,11 @@ class TraderAI:
             ship.target = None
             ship.velocity_x = 0.0
             ship.velocity_y = 0.0
+            ship.disabled_time += dt
             return
 
         # Running average of how much of its time the ship spends working.
-        busy = 1.0 if ship.state in ("buy", "sell", "reposition", "divert", "repair") else 0.0
+        busy = 1.0 if ship.state in ("buy", "sell", "reposition", "divert", "repair", "assist", "salvage") else 0.0
         ship.busy_fraction += (busy - ship.busy_fraction) * min(1.0, dt / BUSY_TIME_CONSTANT)
 
         # Holding position while a fuel transfer completes.
@@ -159,7 +175,16 @@ class TraderAI:
                 if ship.target is None:
                     ship.replan_timer = REPLAN_INTERVAL
         else:
-            self.monitor_fuel(ship, world)
+            if ship.state == "salvage" and getattr(ship.target, "dead", False) and not any(
+                ship.target.inventory.get(c, 0) > 0 for c in GOODS
+            ):
+                ship.target = None          # picked clean already
+                ship.state = "idle"
+            elif ship.state == "assist" and not (ship.target.disabled or ship.target.stranded):
+                ship.target = None          # somebody else got there first
+                ship.state = "idle"
+            else:
+                self.monitor_fuel(ship, world)
 
         self.move_to_target(ship, dt)
 
@@ -167,7 +192,15 @@ class TraderAI:
             ship.target is not None
             and ship.distance_to(ship.target) < TRADE_RANGE
         ):
-            self.dock(ship, ship.target, world)
+            if ship.state == "salvage":
+                # The population manager takes the cargo as we pass.
+                ship.target = None
+                ship.state = "idle"
+                ship.replan_timer = SALVAGE_SETTLE
+            elif ship.state == "assist":
+                self.piracy.arrive_assist(ship, world)
+            else:
+                self.dock(ship, ship.target, world)
 
     # ======================================================================
     # Physics-consistent estimates (match move_to_target / apply_thrust)
@@ -183,10 +216,22 @@ class TraderAI:
         return 2 * math.sqrt(distance / accel)
 
     def fuel_for_distance(self, ship, distance, mass=None):
-        # apply_thrust() burns fuel every frame the engine is on.
+        # Mirrors Ship.apply_thrust(): full burn while changing velocity,
+        # CRUISE_BURN_FRACTION of it while coasting at top speed.
         _, _, margin = self.captain(ship)
         rate = ENGINE_FUEL_RATE[ship.engine_level] * ship.fuel_rate_factor
-        return rate * self.travel_time_for_distance(ship, distance, mass) * margin
+        mass = mass or ship.mass
+        accel = max(0.01, ship.engine_thrust / mass * 20)
+        vmax = max(1.0, (5 + ship.engine_thrust / mass * 20) * ship.speed_factor)
+        ramp_distance = vmax * vmax / accel
+        if distance >= ramp_distance:
+            maneuver = 2 * vmax / accel
+            cruise = (distance - ramp_distance) / vmax
+        else:
+            maneuver = 2 * math.sqrt(distance / accel)
+            cruise = 0.0
+        frac = ship_module.CRUISE_BURN_FRACTION
+        return rate * (maneuver + frac * cruise) * margin
 
     def estimate_fuel_needed(self, ship, destination):
         return self.fuel_for_distance(ship, ship.distance_to(destination))
@@ -409,26 +454,53 @@ class TraderAI:
         new_rate = (new_gross - new_fuel) / new_duration
         return new_rate - old_rate
 
+    def upgrade_payback_limit(self, ship, upgrade):
+        """Seconds this captain will wait for `upgrade` to repay itself. Each
+        kind of upgrade appeals to a different temperament:
+          cargo   patient captains (long hauls, big holds)
+          engine  impatient captains (fast couriers)
+        and every captain has a personal taste for each, on top of that."""
+        if upgrade == "cargo_upgrade":
+            temperament = 0.2 + 1.6 * ship.patience
+        else:
+            temperament = 0.2 + 1.6 * (1.0 - ship.patience)
+        taste = 1.0 + UPGRADE_TASTE_SPREAD * ship.captain.bias("upgrade:" + upgrade)
+        return UPGRADE_PAYBACK_BASE * temperament * taste
+
+    def upgrade_gain(self, ship, upgrade):
+        """Credits per second the upgrade should add, from the last plan. A
+        ship that rarely fills its hold gains nothing from a bigger one, and a
+        ship that is often idle can't use more speed."""
+        gain = self.profit_rate_after(ship, upgrade) * ship.busy_fraction
+        if upgrade == "cargo_upgrade":
+            gain *= ship.fill_ratio
+        return gain
+
     def consider_upgrades(self, ship, port):
         """Buy the upgrade (if any) that repays itself fastest, provided that
-        is within UPGRADE_PAYBACK_SECONDS. Weapon upgrades have no economic
-        value yet, so ships don't buy them on their own."""
+        is within this captain's patience and leaves working capital. Weapons
+        are bought separately, by temperament (piracy.py)."""
         if not UPGRADES_ENABLED or ship.plan_economics is None:
             return
+
+        spend_ratio = UPGRADE_SPEND_RATIO_BASE + UPGRADE_SPEND_RATIO_RISK * ship.risk_tolerance
 
         best = None
         for upgrade in UPGRADE_CANDIDATES:
             if port.inventory.get(upgrade, 0) < 1 or not ship.can_install(upgrade):
                 continue
             price = port.quote(upgrade, 1, "buy")
-            if price > ship.credits * UPGRADE_MAX_SPEND_RATIO:
+            if price > ship.credits * spend_ratio:
                 continue
-            # A ship that is often idle can't use more capacity or speed.
-            gain = self.profit_rate_after(ship, upgrade) * ship.busy_fraction
+            if ship.credits - price < UPGRADE_WORKING_CAPITAL:
+                continue
+            gain = self.upgrade_gain(ship, upgrade)
             if gain <= 0:
                 continue
             payback = price / gain
-            if payback <= UPGRADE_PAYBACK_SECONDS and (best is None or payback < best[0]):
+            if payback <= self.upgrade_payback_limit(ship, upgrade) and (
+                best is None or payback < best[0]
+            ):
                 best = (payback, upgrade)
 
         if best is not None:
@@ -477,6 +549,8 @@ class TraderAI:
                 - fuel_leg * port_fuel_price
                 - self.travel_time_for_distance(ship, distance) * opportunity
                 - plan["strand_cost"]
+                - self.piracy.route_penalty(ship, port, destination, quantity * self.quote(
+                    port, commodity, quantity, "sell"))
             )
             if net > best_net:
                 best_net, best_destination, best_plan = net, destination, plan
@@ -545,6 +619,12 @@ class TraderAI:
         ship.inventory[commodity] += quantity
         ship.credits -= quantity * price
 
+        # How full are the holds this ship sails with? (Decides whether a
+        # bigger hold would actually earn anything.)
+        ship.fill_ratio += (
+            min(1.0, quantity / max(1, ship.cargo_capacity)) - ship.fill_ratio
+        ) * FILL_TIME_CONSTANT
+
         ship.route = {"buy": port, "sell": first.destination, "commodity": commodity}
         ship.target = first.destination
         ship.state = "sell"
@@ -558,6 +638,20 @@ class TraderAI:
         ship.plan_economics = None
         ship.plan_chain = []
         entities = world["planets"] + world["stations"]
+
+        # Nothing worth hauling: is somebody in trouble out there?
+        victim = self.piracy.choose_distress_call(ship, world)
+        if victim is not None:
+            ship.target = victim
+            ship.state = "assist"
+            return
+
+        wreck = self.piracy.choose_salvage(ship, world)
+        if wreck is not None:
+            ship.target = wreck
+            ship.state = "salvage"
+            return
+
         target = self.choose_reposition_target(ship, port, world)
         if target is not None:
             fuel_needed = self.estimate_fuel_needed(ship, target)
@@ -833,6 +927,7 @@ class TraderAI:
         seller.pause_timer = delay
         seller.rescues_given += 1
         buyer.rescues_received += 1
+        self.piracy.thank(buyer, seller)
         return True
 
     # ======================================================================

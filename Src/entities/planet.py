@@ -3,6 +3,12 @@ import random
 from .trading_post import TradingPost
 from ..constants import SECONDS_PER_GAME_DAY
 
+# Planets pay this much more for dark matter than a station would.
+DARK_MATTER_PREMIUM = 1.5
+
+# Multiplies every planet's raw-goods output.
+PRODUCTION_SCALE = 1.5
+
 
 class Planet(TradingPost):
 
@@ -20,6 +26,11 @@ class Planet(TradingPost):
         )
 
         self.radius = 60
+
+        # Shipyard: planets turn dark matter into ships (see world/population.py).
+        self.dark_matter_premium = DARK_MATTER_PREMIUM
+        self.shipyard_timer = 0.0      # seconds until the yard can launch another ship
+        self.ships_built = 0
 
         # Raw goods produced per game day. (Stations produce none.)
         self.production_rates = {
@@ -45,7 +56,7 @@ class Planet(TradingPost):
 
         for commodity, rate in self.production_rates.items():
             self.inventory[commodity] += (
-                rate * day_fraction
+                rate * PRODUCTION_SCALE * day_fraction
             )
 
         super().update(dt)

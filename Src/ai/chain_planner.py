@@ -22,7 +22,7 @@ from ..economy.commodities import get_mass
 # How well a captain plans is set by their personality (see Profile).
 #
 
-GOODS = ("food", "minerals", "fuel")
+GOODS = ("food", "minerals", "fuel", "dark_matter")
 
 # Planning depth (legs) and beam width, from least to most intelligent.
 MIN_DEPTH = 2          # two legs = a single trade with an optional deadhead
@@ -322,8 +322,9 @@ class _Search:
         perceived = revenue * self.belief[(D, c)]
 
         burn = fuel_leg * fuel_price
-        true_profit = revenue - cost - burn - fp["strand_cost"]
-        seen_profit = perceived - cost - burn - fp["strand_cost"]
+        danger = ai.piracy.route_penalty(ship, P, D, cost)
+        true_profit = revenue - cost - burn - fp["strand_cost"] - danger
+        seen_profit = perceived - cost - burn - fp["strand_cost"] - danger
 
         deltas = dict(node.deltas)
         deltas[(P, c)] = deltas.get((P, c), 0.0) - q
@@ -400,7 +401,8 @@ class _Search:
                 continue
             burn = fuel_leg * fuel_price
             travel = ai.travel_time_for_distance(ship, dist, self.empty_mass)
-            value = self.potential(S) - burn - fp["strand_cost"]
+            danger = ai.piracy.route_penalty(ship, P, S, 0.0)
+            value = self.potential(S) - burn - fp["strand_cost"] - danger
             ranked.append((value / (travel + 30.0), value, S, fp, fuel_leg, burn, travel))
 
         ranked.sort(key=lambda r: -r[0])
@@ -409,7 +411,7 @@ class _Search:
         for _, value, S, fp, fuel_leg, burn, travel in ranked[:EMPTY_LEG_CANDIDATES]:
             if value <= 0:
                 break
-            cost = burn + fp["strand_cost"]
+            cost = burn + fp["strand_cost"] + ai.piracy.route_penalty(ship, P, S, 0.0)
             leg = Leg(P, S, None, 0, fp["buy"], 0.0, 0.0, burn, travel)
             nodes.append(Node(
                 port=S,

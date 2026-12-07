@@ -20,6 +20,14 @@ COMMODITIES = {
         "target_stock": 500
     },
 
+    # Harvested by stations; planets use it to build ships.
+    "dark_matter": {
+        "base_price": 50,
+        "mass": 10,
+        "volume": 1,
+        "target_stock": 100
+    },
+
     "cargo_upgrade": {
         "base_price": 150,
         "mass": 5,

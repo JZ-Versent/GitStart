@@ -4,10 +4,16 @@ import random
 import pygame
 
 from .entity import Entity
+from ..constants import SECONDS_PER_GAME_DAY
 from ..economy.market import get_price as market_price
 
 
 ASSET_DIR = "./Assets"
+
+# Ambient trade: each game day a post's raw stock drifts this fraction of the
+# way back toward its natural (starting) level, as local traffic we don't
+# simulate buys surpluses and fills shortages. 0 disables it.
+STOCK_RELAXATION_PER_DAY = 0.03
 
 #
 # Goods that cost extra to buy at a post with a higher manufacturing_multiplier.
@@ -61,9 +67,16 @@ class TradingPost(Entity):
             "food": random.randint(low, high),
             "minerals": random.randint(low, high),
             "fuel": random.randint(low, high),
+            "dark_matter": 0,
             "cargo_upgrade": 0,
             "weapon_upgrade": 0,
             "engine_upgrade": 0
+        }
+
+        # Where ambient trade pulls raw stock back to.
+        self.natural_stock = {
+            good: float(self.inventory[good])
+            for good in ("food", "minerals", "fuel")
         }
 
         # Price multiplier on upgrades (launch cost).
@@ -74,6 +87,9 @@ class TradingPost(Entity):
         if manufacturing_capacity is None:
             manufacturing_capacity = random.randint(3, 8)
         self.manufacturing_capacity = manufacturing_capacity
+
+        # Price multiplier on dark matter. Planets need it for shipbuilding.
+        self.dark_matter_premium = 1.0
 
         # Price multiplier on ship repairs (planets cost more than stations).
         self.repair_multiplier = repair_multiplier
@@ -110,6 +126,14 @@ class TradingPost(Entity):
     #
 
     def update(self, dt):
+        if STOCK_RELAXATION_PER_DAY > 0:
+            pull = min(1.0, STOCK_RELAXATION_PER_DAY * dt / SECONDS_PER_GAME_DAY)
+            for good, natural in self.natural_stock.items():
+                self.inventory[good] = max(
+                    0.0,
+                    self.inventory[good] + (natural - self.inventory[good]) * pull
+                )
+
         self.manufacturing_timer += dt
 
         while (
@@ -159,6 +183,11 @@ class TradingPost(Entity):
 
         if commodity in UPGRADE_GOODS:
             price *= self.manufacturing_multiplier
+
+        # Dark matter is worth more where it is used (planets) than where
+        # it is harvested (stations).
+        if commodity == "dark_matter":
+            price *= self.dark_matter_premium
 
         return int(price)
 
@@ -233,6 +262,7 @@ class TradingPost(Entity):
                 "food",
                 "minerals",
                 "fuel",
+                "dark_matter",
                 "cargo_upgrade",
                 "weapon_upgrade",
                 "engine_upgrade"

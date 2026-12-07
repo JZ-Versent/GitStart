@@ -30,6 +30,8 @@ ATTACK_COOLDOWN = 60.0          # after any fight, an attacker lies low this lon
 DECLINE_COOLDOWN = 20.0         # after deciding NOT to attack, don't re-think for this long
 PERCEPTION_NOISE = 0.30         # worst-case error in judging the other ship's strength (dim captains)
 
+PROPENSITY_AGGRESSION = 1.1     # appetite for robbery from character alone: this x aggression^2
+
 # --- Why a captain attacks -----------------------------------------------------
 MIN_LOOT_VALUE = 150.0          # not worth the fuss below this (unless desperate)
 ASSUMED_TANK_FRACTION = 0.30    # a pirate cannot see fuel: guesses a typical tank
@@ -47,7 +49,9 @@ MIN_FLEE_SUCCESS = 0.05
 FIELD_REPAIR_TIME = 6.0         # seconds a helper spends patching up a disabled ship
 FIELD_REPAIR_MIN_FEE = 20.0
 FIELD_REPAIR_MAX_PREMIUM = 5.0
-FIELD_REPAIR_MAX_SHARE = 0.4    # a helper never takes more than this share of a victim's cash
+FIELD_REPAIR_MAX_SHARE = 0.4    # a helper never takes more than this share of a victim's cash...
+DISTRESS_SOFTENING_SECONDS = 600.0   # ...but the longer a ship has waited, the more a helper
+                                     # gives way: its time cost fades and the cap rises to 100%
 REPAIR_MIN_DAMAGE = 10.0        # below this a ship doesn't bother (unless it's cheap)
 REPAIR_CHEAP_RATIO = 0.05       # ...cheap = at most this share of its cash
 REPAIR_MAX_SPEND = 0.8          # share of its spare cash a ship spends on repairs at once
@@ -59,15 +63,39 @@ REPAIR_SHOP_AROUND_MIN = 40.0   # damage above which a ship shops around for che
 # A ship that is robbed after spending its cash on cargo can end up with no money
 # and nothing to trade, and then it sits in port forever. With RELIEF_ENABLED a
 # port lends such a ship a small sum (at most once per RELIEF_COOLDOWN seconds).
-# This creates credits, so it is OFF by default.
-RELIEF_ENABLED = False
+# This creates a few credits; with piracy on it keeps robbed ships from dropping out.
+RELIEF_ENABLED = True
 RELIEF_BELOW_CREDITS = 100.0
 RELIEF_AMOUNT = 300.0
 RELIEF_COOLDOWN = 600.0
 
+# --- Dangerous lanes -----------------------------------------------------------
+# Every attack leaves a mark on the map. Captains weigh the marks near a route
+# when they plan it. Marks fade: each one halves every RISK_HALF_LIFE seconds,
+# and is forgotten once it is too faint to matter.
+RISK_HALF_LIFE = 600.0          # seconds (two game days) for an incident to fade by half
+RISK_CORRIDOR = 200.0           # an incident this close to a route's line affects it fully...
+RISK_REACH = 300.0              # ...fading to nothing at this distance from the route
+RISK_SCALE = 0.30               # chance of trouble on a route = 1 - exp(-SCALE x danger)
+RISK_FORGET_BELOW = 0.03
+INCIDENT_SEVERITY = {"robbery": 1.0, "repelled": 0.7, "escape": 0.5}
+TYPICAL_PIRATE_POWER = 2.0      # how strong captains assume a lurking pirate is
+RISK_CACHE_SECONDS = 5.0
+
+# --- Answering distress calls --------------------------------------------------
+# A ship with nothing profitable to do will fly out to a disabled or stranded
+# ship and offer help. (It still has to be worth the fuel, and the victim may
+# turn out to be unable to pay.)
+GRATITUDE_SECONDS = 600.0           # a ship won't attack someone who has just helped it
+DISTRESS_MAX_DISTANCE = 1500.0
+SALVAGE_DETOUR_MIN_VALUE = 200.0   # idle ships fly out to derelicts holding at least this much cargo
+DISTRESS_IGNORE_SECONDS = 600.0     # after a fruitless trip, don't answer the same ship again for this long
+
 # --- Weapons -------------------------------------------------------------------
 WEAPON_UPGRADES_ENABLED = True
-WEAPON_MAX_SPEND_RATIO = 0.35
+WEAPON_BURN_BUMP_AFTER = 2      # times disabled before a victim also wants a better gun
+WEAPON_DESIRE_SCALE = 1.5       # desired extra levels = SCALE x aggression^2 (rounded)
+UPGRADE_WORKING_CAPITAL = 300.0   # cash a ship keeps after buying any upgrade
 
 
 def _clamp(value, low=0.0, high=1.0):
@@ -82,6 +110,10 @@ class PiracyAI:
         self.log = []                 # (event, details...) of the most recent events
         self.enabled = True
 
+        self.clock = 0.0              # game seconds, advanced by advance()
+        self.incidents = []           # [x, y, severity, time] of recent attacks
+        self._risk_cache = {}
+
     # ======================================================================
     # Bookkeeping
     # ======================================================================
@@ -89,6 +121,86 @@ class PiracyAI:
         self.log.append(event)
         if len(self.log) > 500:
             del self.log[:100]
+
+    def advance(self, ship, world, dt):
+        """Keeps the world clock. Every ship calls this each update; only the
+        first ship in the world moves the clock, so it ticks once per frame."""
+        ships = world["ships"]
+        if ships and ship is ships[0]:
+            self.clock += dt
+
+    # ======================================================================
+    # The map of dangerous lanes
+    # ======================================================================
+    def mark_incident(self, x, y, kind):
+        self.incidents.append([x, y, INCIDENT_SEVERITY.get(kind, 0.5), self.clock])
+        self._risk_cache.clear()
+
+    def incident_weight(self, incident):
+        age = max(0.0, self.clock - incident[3])
+        return incident[2] * 0.5 ** (age / RISK_HALF_LIFE)
+
+    def forget_faded(self):
+        before = len(self.incidents)
+        self.incidents = [
+            i for i in self.incidents if self.incident_weight(i) >= RISK_FORGET_BELOW
+        ]
+        if len(self.incidents) != before:
+            self._risk_cache.clear()
+
+    @staticmethod
+    def distance_to_segment(px, py, ax, ay, bx, by):
+        dx, dy = bx - ax, by - ay
+        length_sq = dx * dx + dy * dy
+        if length_sq <= 1e-9:
+            return math.hypot(px - ax, py - ay)
+        t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / length_sq))
+        return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+    def route_danger(self, a, b):
+        """Faded sum of recent incidents near the lane from a to b."""
+        total = 0.0
+        for incident in self.incidents:
+            weight = self.incident_weight(incident)
+            if weight < RISK_FORGET_BELOW:
+                continue
+            d = self.distance_to_segment(incident[0], incident[1], a.x, a.y, b.x, b.y)
+            if d >= RISK_REACH:
+                continue
+            nearness = 1.0 if d <= RISK_CORRIDOR else (RISK_REACH - d) / (RISK_REACH - RISK_CORRIDOR)
+            total += weight * nearness
+        return total
+
+    def route_risk(self, a, b):
+        """Chance (0..1) of an attack on the lane a -> b. Cached for a few
+        seconds because planners ask the same question thousands of times."""
+        key = (id(a), id(b))
+        cached = self._risk_cache.get(key)
+        if cached is not None and self.clock - cached[0] < RISK_CACHE_SECONDS:
+            return cached[1]
+        risk = 1.0 - math.exp(-RISK_SCALE * self.route_danger(a, b))
+        self._risk_cache[key] = (self.clock, risk)
+        return risk
+
+    def vulnerability(self, ship):
+        """How likely this ship is to lose, if it meets a typical pirate."""
+        return combat.win_probability(TYPICAL_PIRATE_POWER, combat.combat_power(ship))
+
+    def route_penalty(self, ship, a, b, at_stake=0.0):
+        """Expected credits lost to piracy on the lane a -> b. Well-armed
+        ships fear it less, cautious ones more, and dim captains notice less."""
+        if not self.enabled or not self.incidents:
+            return 0.0
+        risk = self.route_risk(a, b)
+        if risk <= 0.0:
+            return 0.0
+        awareness = 0.5 + 0.5 * ship.intelligence
+        caution = 1.5 - ship.risk_tolerance
+        return (
+            risk * self.vulnerability(ship)
+            * (at_stake + LOSS_IF_DEFEATED)
+            * caution * awareness
+        )
 
     # ======================================================================
     # What a captain can see and estimate
@@ -159,6 +271,8 @@ class PiracyAI:
     def attackable(self, ship, other, world):
         if other is ship:
             return False
+        if self.clock < ship.helpers.get(other.name, 0.0):
+            return False
         if ship.distance_to(other) > ENCOUNTER_RANGE:
             return False
         # Open space only: ports are protected, and so is traffic next to them.
@@ -171,7 +285,7 @@ class PiracyAI:
     # ======================================================================
     def propensity(self, ship):
         """0..1 appetite for robbery from character and need."""
-        base = 0.9 * ship.aggression ** 2
+        base = PROPENSITY_AGGRESSION * ship.aggression ** 2
         need = 0.7 * self.desperation(ship)
         daring = 0.15 * max(0.0, ship.risk_tolerance - 0.5)
         return _clamp(base + need + daring)
@@ -309,10 +423,12 @@ class PiracyAI:
         attacker.attacks_made += 1
 
         choice, flee_p = self.defender_choice(defender, attacker, world)
+        self.forget_faded()
 
         if choice == "flee":
             if self.rng.random() < flee_p:
                 self.escape(defender, attacker, world)
+                self.mark_incident(defender.x, defender.y, "escape")
                 self.record("escape", attacker.name, defender.name)
                 return None
             result = combat.resolve(
@@ -347,8 +463,10 @@ class PiracyAI:
         # The winner's captain got what he wanted; others pay for it later.
         winner.attack_cooldown = max(winner.attack_cooldown, ATTACK_COOLDOWN)
 
+        kind = "robbery" if result.attacker_won else "repelled"
+        self.mark_incident(result.defender.x, result.defender.y, kind)
         self.record(
-            "robbery" if result.attacker_won else "repelled",
+            kind,
             result.attacker.name, result.defender.name,
             choice, round(result.probability, 2), round(value, 1),
         )
@@ -388,12 +506,14 @@ class PiracyAI:
             port.get_price("fuel") if port is not None else ai.average_fuel_price(world)
         )
         opportunity = max(0.0, helper.current_profit_per_day)
+        waited = _clamp(victim.disabled_time / DISTRESS_SOFTENING_SECONDS)
         minimum = (
-            FIELD_REPAIR_MIN_FEE
+            FIELD_REPAIR_MIN_FEE * (1.0 - 0.5 * waited)
             + stop_and_restart * replacement
-            + delay * opportunity
+            + delay * opportunity * (1.0 - waited)
         )
-        affordable = victim.credits * FIELD_REPAIR_MAX_SHARE
+        share = FIELD_REPAIR_MAX_SHARE + (1.0 - FIELD_REPAIR_MAX_SHARE) * waited
+        affordable = victim.credits * share
         if affordable < minimum:
             return False
 
@@ -408,6 +528,7 @@ class PiracyAI:
         helper.field_repairs_given += 1
 
         victim.credits -= price
+        victim.helpers[helper.name] = self.clock + GRATITUDE_SECONDS
         victim.field_repair()
         self.record("field_repair", helper.name, victim.name, round(price, 1))
         return True
@@ -474,6 +595,72 @@ class PiracyAI:
         if budget > 0:
             port.repair_ship(ship, budget)
 
+    def thank(self, victim, helper):
+        victim.helpers[helper.name] = self.clock + GRATITUDE_SECONDS
+
+    def choose_distress_call(self, ship, world):
+        """The nearest disabled or fuel-stranded ship this one can reach with
+        fuel to spare, or None."""
+        ai = self.ai
+        best, best_d = None, float("inf")
+        for other in world["ships"]:
+            if other is ship or not (other.disabled or other.stranded):
+                continue
+            if other.last_attacker is ship:
+                continue
+            if self.clock < ship.distress_ignore.get(other.name, 0.0):
+                continue
+            d = ship.distance_to(other)
+            if d > DISTRESS_MAX_DISTANCE or d >= best_d:
+                continue
+            outbound = ai.fuel_for_distance(ship, d)
+            home = ai.fuel_to_safety(ship, other.x, other.y, world)
+            if outbound + home > ship.current_fuel * 0.9:
+                continue
+            best, best_d = other, d
+        return best
+
+    def choose_salvage(self, ship, world):
+        """The nearest derelict with cargo worth the trip, or None."""
+        ai = self.ai
+        best, best_score = None, 0.0
+        free = ship.cargo_capacity - sum(ship.inventory.get(c, 0) for c in LOOTABLE_GOODS)
+        if free < 5:
+            return None
+        for wreck in world.get("wrecks", ()):
+            value = sum(wreck.inventory.get(c, 0) * good_value(c) for c in LOOTABLE_GOODS)
+            if value < SALVAGE_DETOUR_MIN_VALUE:
+                continue
+            d = ship.distance_to(wreck)
+            if d > DISTRESS_MAX_DISTANCE:
+                continue
+            outbound = ai.fuel_for_distance(ship, d)
+            home = ai.fuel_to_safety(ship, wreck.x, wreck.y, world)
+            if outbound + home > ship.current_fuel * 0.9:
+                continue
+            fuel_cost = outbound * ai.average_fuel_price(world)
+            score = value - fuel_cost
+            if score > best_score:
+                best, best_score = wreck, score
+        return best
+
+    def arrive_assist(self, ship, world):
+        """Reached the victim: do the deal (or learn it is not on)."""
+        victim = ship.target
+        ship.target = None
+        ship.state = "idle"
+        ship.replan_timer = 0.0
+
+        helped = False
+        if victim.disabled:
+            helped = self.try_field_repair(ship, victim, world)
+        elif victim.stranded:
+            helped = self.ai.try_rescue(ship, victim, world)
+
+        if not helped:
+            ship.distress_ignore[victim.name] = self.clock + DISTRESS_IGNORE_SECONDS
+        return helped
+
     def relief(self, ship, port):
         """Emergency loan for a ship with no cash and no cargo."""
         if not RELIEF_ENABLED or ship.relief_timer > 0:
@@ -492,8 +679,18 @@ class PiracyAI:
     # Weapons
     # ======================================================================
     def desired_weapon_level(self, ship):
-        want = 1 + round(2.5 * ship.aggression) + (1 if ship.times_disabled > 0 else 0)
+        """Aggressive captains want guns; so do ships that have been burned."""
+        want = 1 + int(WEAPON_DESIRE_SCALE * ship.aggression ** 2 + 0.5)
+        if ship.times_disabled >= WEAPON_BURN_BUMP_AFTER:
+            want += 1
         return min(ship.MAX_WEAPON_LEVEL, want)
+
+    def weapon_budget_ratio(self, ship):
+        """Share of cash a captain will put into one weapon upgrade."""
+        ratio = 0.25 + 0.45 * ship.aggression
+        if ship.times_disabled > 0:
+            ratio += 0.15
+        return min(0.8, ratio)
 
     def consider_weapon_upgrade(self, ship, port):
         if not WEAPON_UPGRADES_ENABLED:
@@ -503,7 +700,9 @@ class PiracyAI:
         if port.inventory.get("weapon_upgrade", 0) < 1 or not ship.can_install("weapon_upgrade"):
             return
         price = port.quote("weapon_upgrade", 1, "buy")
-        if price > ship.credits * WEAPON_MAX_SPEND_RATIO:
+        if price > ship.credits * self.weapon_budget_ratio(ship):
+            return
+        if ship.credits - price < UPGRADE_WORKING_CAPITAL:
             return
         ship.buy_upgrade(port, "weapon_upgrade")
 
