@@ -2,6 +2,7 @@ import pygame
 import math
 from .constants import *
 from .camera import Camera
+from .display import Display
 from .starfield import create_starfield, render_starfield
 from .world.world_generator import generate_world
 from .ai.trader_ai import TraderAI
@@ -11,7 +12,8 @@ from .ship_visuals import (
     draw_ship,
     draw_wreck,
     draw_legend,
-    count_profiles
+    count_profiles,
+    view_scale
 )
 
 #
@@ -38,6 +40,7 @@ PLAYER_COLOUR = (0, 200, 255)
 PLANET_LABEL_COLOUR = (100, 255, 100)
 STATION_LABEL_COLOUR = (255, 200, 100)
 SHIP_LABEL_COLOUR = (255, 255, 150)
+WORLD_BORDER_COLOUR = (60, 60, 90)
 
 def process_command_line_args(args):
     return {}
@@ -67,8 +70,10 @@ def load_assets():
         "starfield": create_starfield()
     }
 
-def handle_events(state):
+def handle_events(state, display, camera):
     for event in pygame.event.get():
+        if display.handle_event(event) or camera.handle_event(event):
+            continue
         if event.type == pygame.QUIT:
             state["running"] = False
         elif event.type == pygame.KEYDOWN:
@@ -221,6 +226,22 @@ def draw_info_panel(
         rect
     )
 
+LABEL_CACHE = {}
+
+def draw_label(screen, text, center_x, top_y, colour):
+    """Small one-line text, centred horizontally. Cached per text/colour."""
+    key = (text, colour)
+    surface = LABEL_CACHE.get(key)
+    if surface is None:
+        if len(LABEL_CACHE) > 500:
+            LABEL_CACHE.clear()
+        surface = FONT_SMALL.render(text, True, colour)
+        LABEL_CACHE[key] = surface
+    rect = surface.get_rect()
+    rect.centerx = center_x
+    rect.y = top_y
+    screen.blit(surface, rect)
+
 def render(screen, state, camera, assets):
     screen.fill(
         BACKGROUND_COLOR
@@ -230,26 +251,55 @@ def render(screen, state, camera, assets):
         camera,
         assets["starfield"]
     )
+    zoom = camera.zoom
+    #
+    # World boundary (faint), so the edges show when zoomed out
+    #
+    left, top = camera.world_to_screen(0, 0)
+    pygame.draw.rect(
+        screen,
+        WORLD_BORDER_COLOUR,
+        pygame.Rect(
+            int(left),
+            int(top),
+            int(WORLD_WIDTH * zoom),
+            int(WORLD_HEIGHT * zoom)
+        ),
+        1
+    )
     #
     # Planets
     #
+    show_panels = zoom >= PANEL_MIN_ZOOM
+
     for planet in state["planets"]:
-        sx = planet.x - camera.x
-        sy = planet.y - camera.y
+        if not camera.is_visible(planet.x, planet.y, planet.radius + 200):
+            continue
+        sx, sy = camera.world_to_screen(planet.x, planet.y)
         planet.draw(
             screen,
             (
                 int(sx),
                 int(sy)
-            )
+            ),
+            zoom
         )
 
-        if 1 or state["show_debug"]:
+        if not show_panels:
+            # Zoomed out: just the name under the planet.
+            draw_label(
+                screen,
+                planet.name,
+                int(sx),
+                int(sy + planet.screen_radius(zoom) + 2),
+                PLANET_LABEL_COLOUR
+            )
+        elif 1 or state["show_debug"]:
             prices = (planet.get_market_summary())
             draw_info_panel(
                 screen,
                 int(sx),
-                int(sy - planet.radius - 106),
+                int(sy - planet.screen_radius(zoom) - 106),
                 [
                     planet.name,
                     f"F: {int(planet.inventory['food'])} @ $: {prices['food']}",
@@ -263,21 +313,23 @@ def render(screen, state, camera, assets):
     # Stations
     #
     for station in state["stations"]:
-        sx = station.x - camera.x
-        sy = station.y - camera.y
+        if not camera.is_visible(station.x, station.y, station.size + 200):
+            continue
+        sx, sy = camera.world_to_screen(station.x, station.y)
         station.draw(
             screen,
             (
                 int(sx),
                 int(sy)
-            )
+            ),
+            zoom
         )
-        if 1 or state["show_debug"]:
+        if show_panels and (1 or state["show_debug"]):
             prices = (station.get_market_summary())
             draw_info_panel(
                 screen,
                 int(sx),
-                int(sy - 106),
+                int(sy - station.screen_radius(zoom) - 76),
                 [
                     station.name,
                     f"F: {int(station.inventory['food'])} @ $: {prices['food']}",
@@ -291,15 +343,17 @@ def render(screen, state, camera, assets):
     # Derelicts
     #
     for wreck in state["wrecks"]:
-        sx = wreck.x - camera.x
-        sy = wreck.y - camera.y
+        if not camera.is_visible(wreck.x, wreck.y, 200):
+            continue
+        sx, sy = camera.world_to_screen(wreck.x, wreck.y)
         draw_wreck(
             screen,
             wreck,
             sx,
-            sy
+            sy,
+            zoom
         )
-        if state["show_debug"]:
+        if show_panels and state["show_debug"]:
             held = ", ".join(
                 f"{c} {int(q)}"
                 for c, q in wreck.inventory.items()
@@ -308,7 +362,7 @@ def render(screen, state, camera, assets):
             draw_info_panel(
                 screen,
                 int(sx),
-                int(sy - 50),
+                int(sy - 50 * view_scale(zoom)),
                 [
                     f"{wreck.name} (derelict)",
                     f"Cargo: {held}"
@@ -318,17 +372,20 @@ def render(screen, state, camera, assets):
     #
     # AI Ships
     #
+    seconds = pygame.time.get_ticks() / 1000.0
     for ship in state["ships"]:
-        sx = ship.x - camera.x
-        sy = ship.y - camera.y
+        if not camera.is_visible(ship.x, ship.y, 300):
+            continue
+        sx, sy = camera.world_to_screen(ship.x, ship.y)
         draw_ship(
             screen,
             ship,
             sx,
             sy,
-            pygame.time.get_ticks() / 1000.0
+            seconds,
+            zoom
         )
-        if state["show_debug"]:
+        if show_panels and state["show_debug"]:
             cargo_total = sum(
                 ship.inventory.values()
             )
@@ -352,7 +409,7 @@ def render(screen, state, camera, assets):
                 screen,
                 int(sx),
                 int(
-                    sy - 250
+                    sy - 20 * view_scale(zoom) - 230
                 ),
                 [
                     f"{ship.name} [{profile_of(ship)}]",
@@ -390,8 +447,7 @@ def render(screen, state, camera, assets):
     # Player
     #
     player = state["player"]
-    sx = player["x"] - camera.x
-    sy = player["y"] - camera.y
+    sx, sy = camera.world_to_screen(player["x"], player["y"])
     pygame.draw.circle(
         screen,
         PLAYER_COLOUR,
@@ -399,7 +455,7 @@ def render(screen, state, camera, assets):
             int(sx),
             int(sy)
         ),
-        15
+        max(MIN_PLAYER_RADIUS, round(15 * zoom))
     )
     #
     # Status
@@ -417,6 +473,11 @@ def render(screen, state, camera, assets):
         (
             f"Debug(F1): "
             f"{'ON' if state['show_debug'] else 'OFF'}"
+        ),
+        (
+            f"Zoom: {zoom * 100:.0f}%  "
+            f"(wheel / +- / Z map / Home)  "
+            f"Fullscreen: F11"
         )
     ]
     for line in status_lines:
@@ -460,35 +521,38 @@ def main(args=None):
         None,
         24
     )
-    screen = pygame.display.set_mode(
-        (
-            SCREEN_WIDTH,
-            SCREEN_HEIGHT
-        )
-    )
-    pygame.display.set_caption(
-        "Space Trading Simulation"
-    )
+    # Fixed 1280x720 logical screen, scaled to the window or monitor.
+    # F11 / Alt+Enter toggles fullscreen.
+    display = Display()
     clock = pygame.time.Clock()
     state = initialize_game()
     assets = load_assets()
     camera = Camera()
+    camera.follow(
+        state["player"]["x"],
+        state["player"]["y"]
+    )
     while state["running"]:
         dt = (
             clock.tick(FPS)
             / 1000.0
         )
         handle_events(
-            state
+            state,
+            display,
+            camera
         )
         update(
             state,
             dt
         )
-        camera.update(
+        camera.update(dt)
+        camera.follow(
             state["player"]["x"],
             state["player"]["y"]
         )
+        # Fetched every frame: toggling fullscreen can replace the surface.
+        screen = display.screen
         render(
             screen,
             state,

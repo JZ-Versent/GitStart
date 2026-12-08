@@ -3,6 +3,7 @@ import math
 import pygame
 
 from .entities.ship_profile import profile_of, PROFILES
+from .constants import MIN_SHIP_SCALE
 
 #
 # Ship drawing. Each profile has its own silhouette and colour, so the kinds of
@@ -67,26 +68,35 @@ def _heading(ship):
     return ship.heading
 
 
-def draw_wreck(screen, wreck, sx, sy):
+def view_scale(zoom):
+    """On-screen scale for ship icons: follows the camera zoom, but never
+    smaller than MIN_SHIP_SCALE so ships stay visible when zoomed out."""
+    return max(zoom, MIN_SHIP_SCALE)
+
+
+def draw_wreck(screen, wreck, sx, sy, zoom=1.0):
     colour = COLOURS["dead"]
-    r = 7
-    pygame.draw.line(screen, colour, (sx - r, sy - r), (sx + r, sy + r), 2)
-    pygame.draw.line(screen, colour, (sx - r, sy + r), (sx + r, sy - r), 2)
+    k = view_scale(zoom)
+    r = max(2, round(7 * k))
+    width = 2 if k > 0.6 else 1
+    pygame.draw.line(screen, colour, (sx - r, sy - r), (sx + r, sy + r), width)
+    pygame.draw.line(screen, colour, (sx - r, sy + r), (sx + r, sy - r), width)
     pygame.draw.circle(screen, colour, (int(sx), int(sy)), r + 2, 1)
 
     # A dot marks a wreck that still has cargo worth salvaging.
     if any(wreck.inventory.get(g, 0) > 0 for g in ("food", "minerals", "fuel", "dark_matter")):
-        pygame.draw.circle(screen, (200, 200, 90), (int(sx), int(sy)), 3)
+        pygame.draw.circle(screen, (200, 200, 90), (int(sx), int(sy)), max(1, round(3 * k)))
 
 
-def draw_ship(screen, ship, sx, sy, seconds=0.0):
-    """Draw one live ship centred on (sx, sy). `seconds` drives the flashing."""
+def draw_ship(screen, ship, sx, sy, seconds=0.0, zoom=1.0):
+    """Draw one live ship centred on (sx, sy). `seconds` drives the flashing,
+    `zoom` is the camera zoom."""
     profile = profile_of(ship)
     colour = COLOURS[profile]
     angle = _heading(ship)
 
     # Bigger holds look bigger.
-    scale = 1.0 + max(0, ship.cargo_capacity - 100) / 400.0
+    scale = (1.0 + max(0, ship.cargo_capacity - 100) / 400.0) * view_scale(zoom)
 
     if ship.disabled:
         colour = tuple(int(c * 0.45) for c in colour)
@@ -105,7 +115,7 @@ def draw_ship(screen, ship, sx, sy, seconds=0.0):
     if ship.engine_level >= 3:
         for i in range(ship.engine_level - 2):
             flame = _transform([(-12 - 3 * i, 0)], sx, sy, angle, scale)[0]
-            pygame.draw.circle(screen, (255, 200, 120), (int(flame[0]), int(flame[1])), 2)
+            pygame.draw.circle(screen, (255, 200, 120), (int(flame[0]), int(flame[1])), 2 if scale > 0.6 else 1)
 
     # Condition.
     if ship.damage >= 30:

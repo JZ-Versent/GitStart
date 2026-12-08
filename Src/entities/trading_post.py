@@ -4,8 +4,13 @@ import random
 import pygame
 
 from .entity import Entity
-from ..constants import SECONDS_PER_GAME_DAY
+from ..constants import SECONDS_PER_GAME_DAY, MIN_SPRITE_PIXELS
 from ..economy.market import get_price as market_price
+from ..camera import ScaledImageCache
+
+# Rescaled sprites, shared by all planets and stations.
+_SPRITE_CACHE = ScaledImageCache()
+_LOADED_SPRITES = {}
 
 
 ASSET_DIR = "./Assets"
@@ -104,6 +109,13 @@ class TradingPost(Entity):
     #
 
     def load_sprite(self, filename, size):
+        # All posts with the same sprite share one surface.
+        key = (filename, tuple(size))
+        if key not in _LOADED_SPRITES:
+            _LOADED_SPRITES[key] = self._load_sprite_file(filename, size)
+        return _LOADED_SPRITES[key]
+
+    def _load_sprite_file(self, filename, size):
         path = os.path.join(ASSET_DIR, filename)
 
         if not os.path.isfile(path):
@@ -116,10 +128,21 @@ class TradingPost(Entity):
 
         return pygame.transform.scale(surface, size)
 
-    def draw(self, screen, pos):
-        """Draw the sprite centred on the screen position `pos`."""
-        rect = self.image_surface.get_rect(center=pos)
-        screen.blit(self.image_surface, rect)
+    def draw(self, screen, pos, zoom=1.0):
+        """Draw the sprite centred on the screen position `pos`, scaled by
+        the camera zoom (never smaller than MIN_SPRITE_PIXELS)."""
+        image = self.image_surface
+        if zoom != 1.0:
+            size = max(image.get_width(), image.get_height())
+            zoom = max(zoom, MIN_SPRITE_PIXELS / size)
+            image = _SPRITE_CACHE.get(image, zoom)
+        rect = image.get_rect(center=pos)
+        screen.blit(image, rect)
+
+    def screen_radius(self, zoom=1.0):
+        """Half the drawn sprite size in screen pixels at this zoom."""
+        size = max(self.image_surface.get_width(), self.image_surface.get_height())
+        return max(size * zoom, MIN_SPRITE_PIXELS) / 2
 
     #
     # Simulation
