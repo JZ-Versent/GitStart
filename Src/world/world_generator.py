@@ -12,10 +12,45 @@ from ..entities.station import Station
 from ..entities.ship import Ship
 
 # Small seed list — changes here will change the "vibe" of the generated names.
-CONSONANTS = ["b","c","d","f","g","h","j","k","l","m","n","p","r","s","t","v","z"]
-VOWELS = ["a","e","i","o","u", "y"]
+PLANET_ROOTS = {
+    "nature": [
+        "oak", "ash", "elm", "pine", "willow", "maple",
+        "cedar", "thorn", "rose", "heather", "fern",
+        "briar", "ivy", "moss"
+    ],
 
-NAME_TEMPLATES = ["CV", "CVC", "VC"]
+    "terrain": [
+        "stone", "flint", "granite", "cliff", "hill",
+        "ridge", "brook", "river", "lake", "mist",
+        "wind", "storm", "frost", "snow"
+    ],
+
+    "celestial": [
+        "star", "sun", "moon", "dawn", "dusk",
+        "nova", "comet", "aurora", "ember", "shadow",
+        "eclipse", "orbit"
+    ],
+
+    "color": [
+        "red", "green", "blue", "gold", "silver",
+        "white", "black", "amber", "crimson",
+        "scarlet", "azure", "violet"
+    ],
+
+    "fantasy": [
+        "dragon", "griffin", "wyvern", "raven",
+        "wolf", "stag", "falcon", "phoenix",
+        "serpent", "lion"
+    ]
+}
+
+PLANET_SUFFIXES = [
+    "ton", "bury", "ford", "field", "haven",
+    "shire", "crest", "vale", "moor", "point",
+    "ridge", "brook", "gate", "port", "cross",
+    "watch", "keep", "mere", "holm", "reach",
+    "peak", "fall", "rock", "view"
+]
 
 STATION_ROOTS = [
     "Helix", "Atlas", "Pioneer", "Quantum", "Vertex", "Gamma", "Orion", "Zenith",
@@ -36,16 +71,13 @@ MIN_FLEET_SIZE = 40
 #
 # Helper functions for generating world names.
 #
-def build_syllable():
-    pattern = random.choice(NAME_TEMPLATES)
-    out = ""
-    for ch in pattern:
-        out += random.choice(CONSONANTS) if ch == "C" else random.choice(VOWELS)
-    return out
-
 def make_planet_name():
-    name = "".join(build_syllable() for _ in range(random.randint(2,4)))
-    return name.capitalize()
+    category = random.choice(list(PLANET_ROOTS.keys()))
+    prefix = random.choice(PLANET_ROOTS[category])
+    suffix = random.choice(PLANET_SUFFIXES)
+
+    return (prefix + suffix).capitalize()
+
 
 #
 # Helper functions for generating world positions.
