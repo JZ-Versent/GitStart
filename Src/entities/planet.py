@@ -12,6 +12,12 @@ PRODUCTION_SCALE = 1.5
 
 class Planet(TradingPost):
 
+    # Subtle blue halo.
+    GLOW_COLOUR = (70, 130, 255)
+    GLOW_STRENGTH = 0.35
+    GLOW_SIZE = 1.6
+    GLOW_MIN_RADIUS = 14
+
     def __init__(self, name, x, y):
         super().__init__(
             name,

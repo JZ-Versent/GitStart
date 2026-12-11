@@ -27,6 +27,12 @@ OPERATING_RESERVE_DAYS = 2
 
 class Station(TradingPost):
 
+    # Brighter orange halo: stations are small and easy to lose when zoomed out.
+    GLOW_COLOUR = (255, 140, 40)
+    GLOW_STRENGTH = 0.15
+    GLOW_SIZE = 2.2
+    GLOW_MIN_RADIUS = 12
+
     def __init__(self, name, x, y):
         super().__init__(
             name,

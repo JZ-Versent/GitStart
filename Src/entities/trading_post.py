@@ -12,6 +12,43 @@ from ..camera import ScaledImageCache
 _SPRITE_CACHE = ScaledImageCache()
 _LOADED_SPRITES = {}
 
+# Glow halos, keyed by (colour, strength, radius in pixels).
+_GLOW_CACHE = {}
+
+
+def _glow_surface(colour, strength, radius, inner):
+    """A radial halo: `colour` * `strength` out to `inner` (the sprite's edge),
+    then fading to black at `radius`. Drawn with additive blending, so the
+    black parts add nothing."""
+    radius = max(2, radius)
+    inner = max(0, min(inner, radius - 1))
+    key = (colour, strength, radius, inner)
+    surface = _GLOW_CACHE.get(key)
+    if surface is not None:
+        return surface
+    if len(_GLOW_CACHE) > 400:
+        _GLOW_CACHE.clear()
+
+    size = radius * 2 + 1
+    surface = pygame.Surface((size, size))
+    surface.fill((0, 0, 0))
+    centre = (radius, radius)
+    span = radius - inner
+    # Largest ring first; each smaller, brighter disc covers the middle.
+    for r in range(radius, 0, -1):
+        t = min(1.0, (radius - r) / span)   # 0 at the outer edge, 1 at the sprite edge
+        k = strength * t * t                # quadratic falloff: soft outer edge
+        pygame.draw.circle(
+            surface,
+            tuple(int(c * k) for c in colour),
+            centre,
+            r
+        )
+        if t >= 1.0:
+            break                           # the rest is one solid disc
+    _GLOW_CACHE[key] = surface
+    return surface
+
 
 ASSET_DIR = "./Assets"
 
@@ -53,6 +90,12 @@ DISABLED_REPAIR_DISCOUNT = 0.5
 class TradingPost(Entity):
     """Common behaviour of planets and stations: they hold stock, quote prices
     that depend on that stock, and manufacture upgrades from raw goods."""
+
+    # Background glow (set per subclass). None = no glow.
+    GLOW_COLOUR = None
+    GLOW_STRENGTH = 0.5      # brightness at the centre, 0..1
+    GLOW_SIZE = 1.8          # glow radius as a multiple of the sprite radius
+    GLOW_MIN_RADIUS = 12     # pixels; keeps the glow visible when zoomed out
 
     def __init__(
         self,
@@ -128,9 +171,29 @@ class TradingPost(Entity):
 
         return pygame.transform.scale(surface, size)
 
+    def draw_glow(self, screen, pos, zoom=1.0):
+        """Soft halo behind the sprite so the post stands out against space.
+        Added onto whatever is behind it (stars, black); lights nothing else."""
+        if self.GLOW_COLOUR is None:
+            return
+        inner = self.screen_radius(zoom) * 0.8
+        radius = max(
+            self.screen_radius(zoom) * self.GLOW_SIZE,
+            self.GLOW_MIN_RADIUS
+        )
+        glow = _glow_surface(
+            self.GLOW_COLOUR,
+            self.GLOW_STRENGTH,
+            int(radius),
+            int(inner)
+        )
+        rect = glow.get_rect(center=pos)
+        screen.blit(glow, rect, special_flags=pygame.BLEND_RGB_ADD)
+
     def draw(self, screen, pos, zoom=1.0):
-        """Draw the sprite centred on the screen position `pos`, scaled by
-        the camera zoom (never smaller than MIN_SPRITE_PIXELS)."""
+        """Draw the glow and sprite centred on the screen position `pos`,
+        scaled by the camera zoom (sprite never smaller than MIN_SPRITE_PIXELS)."""
+        self.draw_glow(screen, pos, zoom)
         image = self.image_surface
         if zoom != 1.0:
             size = max(image.get_width(), image.get_height())

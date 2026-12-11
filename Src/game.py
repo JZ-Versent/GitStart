@@ -6,7 +6,14 @@ from .display import Display
 from .starfield import create_starfield, render_starfield
 from .world.world_generator import generate_world
 from .ai.trader_ai import TraderAI
-from .world.population import Population
+from .world.population import Population, SALVAGE_RANGE
+from .ai.piracy import (
+    ENCOUNTER_RANGE,
+    DISTRESS_MAX_DISTANCE,
+    SALVAGE_DETOUR_MIN_VALUE
+)
+from .ai.trader_ai import SHIP_TRADE_RANGE
+from .entities.combat import PORT_PROTECTION_RANGE
 from .entities.ship_profile import profile_of
 from .ship_visuals import (
     draw_ship,
@@ -42,6 +49,22 @@ STATION_LABEL_COLOUR = (255, 200, 100)
 SHIP_LABEL_COLOUR = (255, 255, 150)
 WORLD_BORDER_COLOUR = (60, 60, 90)
 
+#
+# Interaction zone overlay (F2). Radii come from the AI code, so the
+# circles always match what the AI actually uses.
+#
+#   (name, colour, key text)
+ZONE_STYLES = {
+    "protected": ((60, 170, 130), f"Port protection ({PORT_PROTECTION_RANGE:.0f}): no attacks"),
+    "encounter": ((150, 150, 200), f"Encounter range ({ENCOUNTER_RANGE:.0f}): attacks"),
+    "trade": ((110, 200, 150), f"Ship trade range ({SHIP_TRADE_RANGE:.0f}): rescues, repairs"),
+    "disabled": ((255, 60, 60), f"Disabled: help answered within {DISTRESS_MAX_DISTANCE:.0f}"),
+    "stranded": ((80, 140, 255), f"Out of fuel: help answered within {DISTRESS_MAX_DISTANCE:.0f}"),
+    "salvage": ((200, 200, 90), f"Salvage pickup range ({SALVAGE_RANGE:.0f})"),
+    "detour": ((200, 200, 90), f"Wreck worth a detour: ships come from {DISTRESS_MAX_DISTANCE:.0f}"),
+    "detour_idle": ((90, 90, 100), "Wreck not worth a detour (dim)"),
+}
+
 def process_command_line_args(args):
     return {}
 
@@ -49,6 +72,7 @@ def initialize_game():
     state = {
         "running": True,
         "show_debug": True,
+        "show_zones": False,
         "economy_timer": 0.0,
         "economy_tick_interval": 1.0,
         "player": {
@@ -80,6 +104,10 @@ def handle_events(state, display, camera):
             if event.key == pygame.K_F1:
                 state["show_debug"] = (
                     not state["show_debug"]
+                )
+            elif event.key == pygame.K_F2:
+                state["show_zones"] = (
+                    not state["show_zones"]
                 )
 
 def update(state, dt):
@@ -242,6 +270,80 @@ def draw_label(screen, text, center_x, top_y, colour):
     rect.y = top_y
     screen.blit(surface, rect)
 
+def draw_zone(screen, camera, x, y, radius, style, width=1):
+    """One interaction zone: a circle of `radius` world units around (x, y)."""
+    if not camera.is_visible(x, y, radius):
+        return
+    sx, sy = camera.world_to_screen(x, y)
+    pygame.draw.circle(
+        screen,
+        ZONE_STYLES[style][0],
+        (int(sx), int(sy)),
+        max(1, round(camera.scale(radius))),
+        width
+    )
+
+def draw_interaction_zones(screen, state, camera):
+    """F2 overlay. Drawn under the ships so the icons stay on top."""
+    #
+    # Ports: no ship inside this range of a planet or station may
+    # attack or be attacked (either ship being inside is enough).
+    #
+    for post in state["planets"] + state["stations"]:
+        draw_zone(screen, camera, post.x, post.y, PORT_PROTECTION_RANGE, "protected")
+    #
+    # Active ships: where they can attack, and trade fuel / repairs
+    # with another ship. Distressed ships: how far away a helper
+    # will come from (measured from the helper, so the circle shows
+    # where a ship must be to answer).
+    #
+    for ship in state["ships"]:
+        if ship.disabled or ship.stranded:
+            style = "disabled" if ship.disabled else "stranded"
+            draw_zone(screen, camera, ship.x, ship.y, DISTRESS_MAX_DISTANCE, style, 2)
+        draw_zone(screen, camera, ship.x, ship.y, ENCOUNTER_RANGE, "encounter")
+        if SHIP_TRADE_RANGE != ENCOUNTER_RANGE:
+            draw_zone(screen, camera, ship.x, ship.y, SHIP_TRADE_RANGE, "trade")
+    #
+    # Wrecks: passing ships take cargo within the salvage range; idle
+    # ships fly out from up to DISTRESS_MAX_DISTANCE, but only for a
+    # wreck holding enough cargo to be worth the trip.
+    #
+    population = state["population"]
+    for wreck in state["wrecks"]:
+        worth_detour = population.cargo_value(wreck) >= SALVAGE_DETOUR_MIN_VALUE
+        draw_zone(
+            screen, camera, wreck.x, wreck.y, DISTRESS_MAX_DISTANCE,
+            "detour" if worth_detour else "detour_idle"
+        )
+        draw_zone(screen, camera, wreck.x, wreck.y, SALVAGE_RANGE, "salvage")
+
+def draw_zone_key(screen):
+    """Key for the F2 overlay, top right."""
+    if SHIP_TRADE_RANGE == ENCOUNTER_RANGE:
+        entries = [("encounter", f"Encounter / ship trade range ({ENCOUNTER_RANGE:.0f})")]
+    else:
+        entries = [("encounter", ZONE_STYLES["encounter"][1]),
+                   ("trade", ZONE_STYLES["trade"][1])]
+    entries += [
+        (style, ZONE_STYLES[style][1])
+        for style in ("disabled", "stranded", "salvage", "detour", "detour_idle")
+    ]
+    entries.insert(0, ("protected", ZONE_STYLES["protected"][1]))
+    line = 18
+    width = max(FONT_SMALL.size(text)[0] for _, text in entries) + 40
+    height = line * len(entries) + 10
+    x = SCREEN_WIDTH - width - 16
+    y = 16
+    pygame.draw.rect(screen, (0, 0, 0), (x, y, width, height))
+    pygame.draw.rect(screen, (90, 90, 90), (x, y, width, height), 1)
+    row = y + 5
+    for style, text in entries:
+        colour = ZONE_STYLES[style][0]
+        pygame.draw.circle(screen, colour, (x + 14, row + line // 2), 6, 1)
+        screen.blit(FONT_SMALL.render(text, True, colour), (x + 28, row + 3))
+        row += line
+
 def render(screen, state, camera, assets):
     screen.fill(
         BACKGROUND_COLOR
@@ -339,6 +441,11 @@ def render(screen, state, camera, assets):
                 ],
                 STATION_LABEL_COLOUR
             )
+    #
+    # Interaction zones (F2), under the ships
+    #
+    if state["show_zones"]:
+        draw_interaction_zones(screen, state, camera)
     #
     # Derelicts
     #
@@ -472,7 +579,9 @@ def render(screen, state, camera, assets):
         ),
         (
             f"Debug(F1): "
-            f"{'ON' if state['show_debug'] else 'OFF'}"
+            f"{'ON' if state['show_debug'] else 'OFF'}  "
+            f"Zones(F2): "
+            f"{'ON' if state['show_zones'] else 'OFF'}"
         ),
         (
             f"Zoom: {zoom * 100:.0f}%  "
@@ -502,6 +611,8 @@ def render(screen, state, camera, assets):
         16,
         SCREEN_HEIGHT - 20 * 11 - 16
     )
+    if state["show_zones"]:
+        draw_zone_key(screen)
 
 def cleanup():
     pygame.quit()
